@@ -20,8 +20,8 @@ Abacus/
 ├── docs/
 │   ├── USER_GUIDE.md          # User Guide (English)
 │   └── USER_GUIDE.zh-CN.md    # 使用指南（简体中文）
-├── macos/                     # Native macOS app (Swift / SwiftUI / SQLCipher) & docs
-├── android/                   # Native Android app (Kotlin / Jetpack Compose / SQLCipher) & docs
+├── macos/                     # Native macOS app (Swift / SwiftUI / SQLCipher)
+├── android/                   # Native Android app (Kotlin / Jetpack Compose / SQLCipher)
 ├── README.md                  # Project overview (English)
 └── README.zh-CN.md            # 项目说明（简体中文）
 ```
