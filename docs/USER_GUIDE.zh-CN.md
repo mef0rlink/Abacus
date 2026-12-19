@@ -15,9 +15,10 @@
 ### macOS (`Abacus-v1.0.0-macOS-universal.dmg`)
 1. 前往 [Releases (`v1.0.0`)](https://github.com/mef0rlink/Abacus/releases/tag/v1.0.0) 下载 `Abacus-v1.0.0-macOS-universal.dmg`。
 2. 双击 `.dmg` 镜像，将 `Abacus.app` 拖入 `Applications`（应用程序）目录。
-3. 由于公开版为 **ad-hoc 签名**（未经过 Apple 公证），首次打开时若系统提示“无法打开”：
-   - 在访达中右键点击 `/Applications/Abacus.app` → 选择「打开」→ 确认「打开」；或
-   - 在终端执行 `xattr -cr /Applications/Abacus.app` 后正常启动。
+3. 本发布包暂未经过 Apple 公证。首次打开如遇系统拦截：
+   - 在「系统设置 → 隐私与安全性」中点击「仍要打开」；或
+   - 在终端执行 `xattr -cr /Applications/Abacus.app`。
+   仅首次需要放行一次，之后即可正常双击打开。
 
 ### Android (`Abacus-v1.0.0-android.apk`)
 1. 前往 [Releases (`v1.0.0`)](https://github.com/mef0rlink/Abacus/releases/tag/v1.0.0) 下载 `Abacus-v1.0.0-android.apk`。

@@ -15,9 +15,10 @@ Welcome to **Abacus**, an offline, SQLCipher-encrypted personal ledger for **mac
 ### macOS (`Abacus-v1.0.0-macOS-universal.dmg`)
 1. Download `Abacus-v1.0.0-macOS-universal.dmg` from [Releases (`v1.0.0`)](https://github.com/mef0rlink/Abacus/releases/tag/v1.0.0).
 2. Double-click the `.dmg` and drag `Abacus.app` into the `Applications` folder.
-3. Because the public build is **ad-hoc signed** (no Apple notarization), if macOS blocks the first launch:
-   - Right-click `Abacus.app` in `/Applications` → click **Open** → confirm **Open**; or
-   - Run `xattr -cr /Applications/Abacus.app` in Terminal, then open the app normally.
+3. This release build is not Apple-notarized. If macOS blocks the first launch:
+   - Open **System Settings → Privacy & Security** and click **Open Anyway**; or
+   - Run `xattr -cr /Applications/Abacus.app` in Terminal once.
+   After that, subsequent launches work normally.
 
 ### Android (`Abacus-v1.0.0-android.apk`)
 1. Download `Abacus-v1.0.0-android.apk` from [Releases (`v1.0.0`)](https://github.com/mef0rlink/Abacus/releases/tag/v1.0.0).

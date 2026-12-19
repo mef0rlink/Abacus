@@ -26,24 +26,24 @@ Abacus/
 └── README.zh-CN.md            # 项目说明（简体中文）
 ```
 
-> **隐私说明**：公开上传前已移除原始本地验证/签名日志与构建缓存，并对文档与工程配置中的个人邮箱、签名 Team ID、设备序列号及本机绝对路径做了脱敏处理。
-
 ## 下载安装包
 
 请前往 [GitHub Releases (`v1.0.0`)](https://github.com/mef0rlink/Abacus/releases/tag/v1.0.0) 下载预编译安装包及 `SHA256SUMS.txt` 校验文件：
 
 | 平台 | 文件名 | 说明 |
 | --- | --- | --- |
-| macOS (Universal) | `Abacus-v1.0.0-macOS-universal.dmg` | 支持 Apple Silicon (`arm64`) 与 Intel (`x86_64`)；公开包采用 ad-hoc 签名（未经过 Apple 公证） |
+| macOS (Universal) | `Abacus-v1.0.0-macOS-universal.dmg` | 支持 Apple Silicon (`arm64`) 与 Intel (`x86_64`)，未经过 Apple 公证 |
 | Android | `Abacus-v1.0.0-android.apk` | 已签名 Release APK，零网络权限 |
 | 校验文件 | `SHA256SUMS.txt` | 两个安装包的 SHA-256 校验值 |
 
 ### macOS 首次打开提示
 
-由于公开 `.dmg` 已移除个人开发证书并改为 ad-hoc 签名（未经过 Apple 公证），将 `Abacus.app` 拖入 `/Applications` 后，若系统提示无法打开：
+本发布包暂未经过 Apple 公证。将 `Abacus.app` 拖入 `/Applications` 后，首次打开如遇系统拦截：
 
-1. 在访达中右键点击 `Abacus.app` → 选择「打开」；或
-2. 在终端执行 `xattr -cr /Applications/Abacus.app` 后正常启动。
+1. 在「系统设置 → 隐私与安全性」中点击「仍要打开」；或
+2. 在终端运行 `xattr -cr /Applications/Abacus.app`。
+
+仅首次需要放行一次，之后即可正常双击打开。
 
 功能详解请查阅 [使用指南 (中文)](docs/USER_GUIDE.zh-CN.md) 或 [User Guide (EN)](docs/USER_GUIDE.md)。
 

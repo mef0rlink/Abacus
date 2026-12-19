@@ -26,24 +26,24 @@ Abacus/
 └── README.zh-CN.md            # 项目说明（简体中文）
 ```
 
-> **Privacy Note**: Raw local verification/signing logs and build caches were excluded before publishing. Personal emails, signing Team IDs, device serial numbers, and absolute local paths inside documentation and project configuration files were redacted.
-
 ## Download Installers
 
 Pre-built packages and `SHA256SUMS.txt` are available on [GitHub Releases (`v1.0.0`)](https://github.com/mef0rlink/Abacus/releases/tag/v1.0.0):
 
 | Platform | File | Description |
 | --- | --- | --- |
-| macOS (Universal) | `Abacus-v1.0.0-macOS-universal.dmg` | Apple Silicon (`arm64`) & Intel (`x86_64`); ad-hoc signed (not Apple-notarized) |
+| macOS (Universal) | `Abacus-v1.0.0-macOS-universal.dmg` | Apple Silicon (`arm64`) & Intel (`x86_64`), not Apple-notarized |
 | Android | `Abacus-v1.0.0-android.apk` | Signed Release APK with zero network permissions |
 | Checksums | `SHA256SUMS.txt` | SHA-256 verification checksums for both installers |
 
 ### First-Launch Note on macOS
 
-Because the public `.dmg` is ad-hoc signed (personal developer certificate stripped, not Apple-notarized), macOS Gatekeeper may block the first launch after dragging `Abacus.app` into `/Applications`:
+This release build is not Apple-notarized. After dragging `Abacus.app` into `/Applications`, if macOS blocks the first launch:
 
-1. Right-click `Abacus.app` in Finder → click **Open**; or
-2. Run `xattr -cr /Applications/Abacus.app` in Terminal, then launch normally.
+1. Open **System Settings → Privacy & Security** and click **Open Anyway**; or
+2. Run `xattr -cr /Applications/Abacus.app` in Terminal once.
+
+After that, subsequent launches work normally.
 
 For detailed instructions on every feature, see the [User Guide (EN)](docs/USER_GUIDE.md) or [使用指南 (中文)](docs/USER_GUIDE.zh-CN.md).
 
