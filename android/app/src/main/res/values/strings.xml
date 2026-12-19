@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Abacus</string>
+    <string name="quick_entry_label">记一笔</string>
+    <string name="quick_entry_long_label">Abacus 记一笔</string>
+    <string name="widget_title">Abacus</string>
+    <string name="widget_action">记一笔</string>
+    <string name="widget_description">一键记一笔，不显示任何金额</string>
+    <string name="tile_label">记一笔</string>
+</resources>

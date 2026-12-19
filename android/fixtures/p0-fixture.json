@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "fixedClock": "2026-09-22T12:00:00+08:00",
+  "timeZone": "Asia/Shanghai",
+  "locale": "zh-Hans",
+  "currency": "CNY",
+  "viewports": [
+    {
+      "name": "phone-portrait",
+      "widthDp": 411,
+      "heightDp": 914
+    },
+    {
+      "name": "phone-compact",
+      "widthDp": 360,
+      "heightDp": 640
+    },
+    {
+      "name": "tablet-landscape",
+      "widthDp": 1280,
+      "heightDp": 800
+    }
+  ],
+  "transactions": [
+    {
+      "id": "txn-demo-0001",
+      "kind": "expense",
+      "amountCents": 3800,
+      "occurredAt": "2026-09-22T12:30:00+08:00",
+      "category": "餐饮",
+      "note": "工作日午餐"
+    },
+    {
+      "id": "txn-demo-0002",
+      "kind": "expense",
+      "amountCents": 12000,
+      "occurredAt": "2026-09-21T09:15:00+08:00",
+      "category": "交通",
+      "note": "地铁月票"
+    },
+    {
+      "id": "txn-demo-0003",
+      "kind": "income",
+      "amountCents": 1000000,
+      "occurredAt": "2026-09-01T10:00:00+08:00",
+      "category": null,
+      "note": "九月工资"
+    },
+    {
+      "id": "txn-demo-0004",
+      "kind": "refund",
+      "amountCents": 1000,
+      "occurredAt": "2026-09-15T14:00:00+08:00",
+      "category": "购物",
+      "note": "退货"
+    }
+  ],
+  "budgets": [
+    {
+      "id": "budget-demo-0001",
+      "name": "长期日常预算",
+      "amountCents": 800000,
+      "startDate": "2026-08-27",
+      "endDate": "2027-01-08"
+    },
+    {
+      "id": "budget-demo-0002",
+      "name": "餐饮预算",
+      "amountCents": 300000,
+      "startDate": "2026-09-01",
+      "endDate": "2026-09-30"
+    }
+  ]
+}

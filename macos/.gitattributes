@@ -1,0 +1,8 @@
+# Keep verification tool logs byte-for-byte, including emitted trailing spaces.
+docs/p7-verification/*.log -whitespace
+docs/local-self-use-verification/*.log -whitespace
+docs/improvements-verification/*.log -whitespace
+docs/theme-icon-verification/*.log -whitespace
+docs/unlock-resume-verification/*.log -whitespace
+# Unified-diff blank context lines intentionally contain one leading space.
+docs/p7-verification/funds-diff.patch -whitespace

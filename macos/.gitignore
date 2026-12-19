@@ -1,0 +1,33 @@
+# SwiftPM / Swift build caches (must never be committed)
+.build/
+.spm-build/
+.spm-cache/
+.swiftpm/
+# Package.resolved is only resolution output here, never a pin source:
+# external deps are pinned by exact versions in Package.swift and Abacus.xcodeproj.
+# It must not be committed (a local file:// mirror once leaked fake revisions).
+Package.resolved
+DerivedData/
+.xcode-deriveddata/
+.xcode-package-cache/
+.xcode-home/
+*.xcuserstate
+xcuserdata/
+
+# P0 deterministic test artifacts (databases, WAL/SHM/journal, exports)
+.p0-artifacts/
+# P2 encrypted ledger integration-test artifacts
+.p2-artifacts/
+# P3 encrypted ledger / UI fixture integration-test artifacts
+.p3-artifacts/
+# P6 encrypted backup / recovery development artifacts
+.p6-artifacts/
+# P7 test, Instruments, and signed build products
+.p7-artifacts/
+
+# macOS
+.DS_Store
+
+# Profile / coverage raw output accidentally produced by test runs
+default.profraw
+*.profraw

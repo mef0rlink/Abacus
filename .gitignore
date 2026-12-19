@@ -1,0 +1,44 @@
+# macOS
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.xcode-deriveddata/
+.xcode-package-cache/
+.xcode-home/
+.build/
+.spm-build/
+.spm-cache/
+.swiftpm/
+Package.resolved
+*.profraw
+.p0-artifacts/
+.p2-artifacts/
+.p3-artifacts/
+.p6-artifacts/
+.p7-artifacts/
+
+# Android / Gradle
+.gradle/
+build/
+**/build/
+.kotlin/
+local.properties
+.idea/
+*.iml
+captures/
+.cxx/
+
+# Signing & Secrets
+keystore.properties
+keystore/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+
+# Packaged Installers
+*.apk
+*.aab
+*.dmg
+*.zip

@@ -1,0 +1,1072 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AA0000000000000000000301 /* AbacusApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000101 /* AbacusApp.swift */; };
+		AA0000000000000000000302 /* P0PlaceholderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000102 /* P0PlaceholderView.swift */; };
+		AA0000000000000000000303 /* InfrastructureError.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000103 /* InfrastructureError.swift */; };
+		AA0000000000000000000304 /* KeyEnvelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000104 /* KeyEnvelope.swift */; };
+		AA0000000000000000000305 /* SQLCipherDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000105 /* SQLCipherDatabase.swift */; };
+		AA0000000000000000000306 /* ConsistentExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000106 /* ConsistentExportService.swift */; };
+		AA0000000000000000000307 /* LedgerSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000108 /* LedgerSchema.swift */; };
+		AA0000000000000000000308 /* GRDBLedgerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000109 /* GRDBLedgerStore.swift */; };
+		AA0000000000000000000321 /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000121 /* TestSupport.swift */; };
+		AA0000000000000000000322 /* KeyEnvelopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000122 /* KeyEnvelopeTests.swift */; };
+		AA0000000000000000000323 /* SQLCipherIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000123 /* SQLCipherIntegrationTests.swift */; };
+		AA0000000000000000000324 /* ExportRestoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000124 /* ExportRestoreTests.swift */; };
+		AA0000000000000000000325 /* P2TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000125 /* P2TestSupport.swift */; };
+		AA0000000000000000000326 /* P2SchemaIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000126 /* P2SchemaIntegrationTests.swift */; };
+		AA0000000000000000000327 /* P2CoordinatorIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000127 /* P2CoordinatorIntegrationTests.swift */; };
+		AA0000000000000000000328 /* P2ScenarioIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000128 /* P2ScenarioIntegrationTests.swift */; };
+		AA0000000000000000000331 /* AbacusSmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000131 /* AbacusSmokeUITests.swift */; };
+		AA0000000000000000000351 /* AbacusCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000611 /* AbacusCore */; };
+		AA0000000000000000000352 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000612 /* GRDB */; };
+		AA0000000000000000000353 /* SQLCipher in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000613 /* SQLCipher */; };
+		AA0000000000000000000354 /* AbacusCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000614 /* AbacusCore */; };
+		AA0000000000000000000355 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000615 /* GRDB */; };
+		AA0000000000000000000430 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000140 /* AppModel.swift */; };
+		AA0000000000000000000431 /* AppRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000141 /* AppRootView.swift */; };
+		AA0000000000000000000432 /* ThemeID.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000142 /* ThemeID.swift */; };
+		AA0000000000000000000433 /* ThemePalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000143 /* ThemePalette.swift */; };
+		AA0000000000000000000434 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000144 /* DesignTokens.swift */; };
+		AA0000000000000000000435 /* ThemeEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000145 /* ThemeEnvironment.swift */; };
+		AA0000000000000000000436 /* MotionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000146 /* MotionPolicy.swift */; };
+		AA0000000000000000000437 /* MoneyFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000147 /* MoneyFormat.swift */; };
+		AA0000000000000000000438 /* AbacusComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000148 /* AbacusComponents.swift */; };
+		AA0000000000000000000439 /* StatusViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000149 /* StatusViews.swift */; };
+		AA000000000000000000043A /* LedgerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000014A /* LedgerSession.swift */; };
+		AA000000000000000000043B /* AppRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000014B /* AppRoute.swift */; };
+		AA000000000000000000043C /* NavigationCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000014C /* NavigationCoordinator.swift */; };
+		AA000000000000000000043D /* MainShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000014D /* MainShell.swift */; };
+		AA000000000000000000043E /* OverviewViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000014E /* OverviewViewModel.swift */; };
+		AA000000000000000000043F /* OverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000014F /* OverviewView.swift */; };
+		AA0000000000000000000440 /* QuickEntryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000150 /* QuickEntryViewModel.swift */; };
+		AA0000000000000000000441 /* QuickEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000151 /* QuickEntryView.swift */; };
+		AA0000000000000000000442 /* LedgerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000152 /* LedgerViewModel.swift */; };
+		AA0000000000000000000443 /* LedgerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000153 /* LedgerView.swift */; };
+		AA0000000000000000000444 /* BudgetsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000154 /* BudgetsViewModel.swift */; };
+		AA0000000000000000000445 /* BudgetsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000155 /* BudgetsView.swift */; };
+		AA0000000000000000000446 /* CategoriesViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000156 /* CategoriesViewModel.swift */; };
+		AA0000000000000000000447 /* CategoriesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000157 /* CategoriesView.swift */; };
+		AA0000000000000000000448 /* LockViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000158 /* LockViews.swift */; };
+		AA0000000000000000000449 /* LedgerPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000159 /* LedgerPaths.swift */; };
+		AA000000000000000000044A /* AppLaunchOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000015A /* AppLaunchOptions.swift */; };
+		AA000000000000000000044B /* LedgerFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000015B /* LedgerFactory.swift */; };
+		AA000000000000000000044C /* UIFixtureSeeder.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000015C /* UIFixtureSeeder.swift */; };
+		AA000000000000000000044D /* AppComposition.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000015D /* AppComposition.swift */; };
+		AA000000000000000000044E /* SavingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000168 /* SavingsViewModel.swift */; };
+		AA000000000000000000044F /* SavingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000169 /* SavingsView.swift */; };
+		AA0000000000000000000450 /* P3TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000160 /* P3TestSupport.swift */; };
+		AA0000000000000000000451 /* P3VerticalSliceIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000161 /* P3VerticalSliceIntegrationTests.swift */; };
+		AA0000000000000000000452 /* P3ViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000162 /* P3ViewModelTests.swift */; };
+		AA0000000000000000000453 /* P3MotionAndThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000163 /* P3MotionAndThemeTests.swift */; };
+		AA0000000000000000000454 /* P3FixtureSeederTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000164 /* P3FixtureSeederTests.swift */; };
+		AA0000000000000000000455 /* P3QuickEntryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000165 /* P3QuickEntryUITests.swift */; };
+		AA0000000000000000000456 /* P3NavigationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000166 /* P3NavigationUITests.swift */; };
+		AA0000000000000000000457 /* P3ScreenshotUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000167 /* P3ScreenshotUITests.swift */; };
+		AA0000000000000000000460 /* ProvenanceMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000016A /* ProvenanceMigration.swift */; };
+		AA0000000000000000000461 /* P4ProvenanceIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000016B /* P4ProvenanceIntegrationTests.swift */; };
+		AA0000000000000000000462 /* P4RecoveryIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000016C /* P4RecoveryIntegrationTests.swift */; };
+		AA0000000000000000000463 /* P4SavingsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000016D /* P4SavingsViewModelTests.swift */; };
+		AA0000000000000000000464 /* P4SavingsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000016E /* P4SavingsUITests.swift */; };
+		AA0000000000000000000465 /* P5TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000016F /* P5TestSupport.swift */; };
+		AA0000000000000000000466 /* P5SettlementIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000170 /* P5SettlementIntegrationTests.swift */; };
+		AA0000000000000000000480 /* SecurityEnvelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000180 /* SecurityEnvelope.swift */; };
+		AA0000000000000000000481 /* LocalKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000181 /* LocalKeychain.swift */; };
+		AA0000000000000000000482 /* GenerationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000182 /* GenerationStore.swift */; };
+		AA0000000000000000000483 /* LedgerValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000183 /* LedgerValidation.swift */; };
+		AA0000000000000000000484 /* SecuritySettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000184 /* SecuritySettingsStore.swift */; };
+		AA0000000000000000000485 /* EncryptedBackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000185 /* EncryptedBackupService.swift */; };
+		AA0000000000000000000486 /* CSVExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000186 /* CSVExportService.swift */; };
+		AA0000000000000000000487 /* GenerationRestoreService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000187 /* GenerationRestoreService.swift */; };
+		AA0000000000000000000488 /* BackupRetention.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000188 /* BackupRetention.swift */; };
+		AA0000000000000000000489 /* AppLifecycleMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000189 /* AppLifecycleMonitor.swift */; };
+		AA000000000000000000048A /* SecuritySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000018A /* SecuritySettingsView.swift */; };
+		AA000000000000000000048B /* P6SecurityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000018B /* P6SecurityTests.swift */; };
+		AA000000000000000000048C /* P6BackupRestoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000018C /* P6BackupRestoreTests.swift */; };
+		AA000000000000000000048D /* P6SecurityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000018D /* P6SecurityUITests.swift */; };
+		AA0000000000000000000490 /* RecurringService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000190 /* RecurringService.swift */; };
+		AA0000000000000000000491 /* P7SystemServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000191 /* P7SystemServices.swift */; };
+		AA0000000000000000000492 /* RecurringView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000192 /* RecurringView.swift */; };
+		AA0000000000000000000493 /* UIDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000193 /* UIDiagnostics.swift */; };
+		AA0000000000000000000494 /* P7RecurringIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000194 /* P7RecurringIntegrationTests.swift */; };
+		AA0000000000000000000495 /* P7SystemUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000195 /* P7SystemUITests.swift */; };
+		AA0000000000000000000496 /* ApplicationIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000196 /* ApplicationIcon.swift */; };
+		AA0000000000000000000497 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000197 /* AppIcon.icns */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AA0000000000000000000631 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000401;
+			remoteInfo = Abacus;
+		};
+		AA0000000000000000000632 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000401;
+			remoteInfo = Abacus;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		AA0000000000000000000101 /* AbacusApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AbacusApp.swift; sourceTree = "<group>"; };
+		AA0000000000000000000102 /* P0PlaceholderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P0PlaceholderView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000103 /* InfrastructureError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InfrastructureError.swift; sourceTree = "<group>"; };
+		AA0000000000000000000104 /* KeyEnvelope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyEnvelope.swift; sourceTree = "<group>"; };
+		AA0000000000000000000105 /* SQLCipherDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLCipherDatabase.swift; sourceTree = "<group>"; };
+		AA0000000000000000000106 /* ConsistentExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsistentExportService.swift; sourceTree = "<group>"; };
+		AA0000000000000000000107 /* p0-fixture.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "p0-fixture.json"; sourceTree = "<group>"; };
+		AA0000000000000000000108 /* LedgerSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerSchema.swift; sourceTree = "<group>"; };
+		AA0000000000000000000109 /* GRDBLedgerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRDBLedgerStore.swift; sourceTree = "<group>"; };
+		AA0000000000000000000121 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
+		AA0000000000000000000122 /* KeyEnvelopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyEnvelopeTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000123 /* SQLCipherIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLCipherIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000124 /* ExportRestoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportRestoreTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000125 /* P2TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P2TestSupport.swift; sourceTree = "<group>"; };
+		AA0000000000000000000126 /* P2SchemaIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P2SchemaIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000127 /* P2CoordinatorIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P2CoordinatorIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000128 /* P2ScenarioIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P2ScenarioIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000131 /* AbacusSmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AbacusSmokeUITests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000140 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		AA0000000000000000000141 /* AppRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRootView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000142 /* ThemeID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeID.swift; sourceTree = "<group>"; };
+		AA0000000000000000000143 /* ThemePalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePalette.swift; sourceTree = "<group>"; };
+		AA0000000000000000000144 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
+		AA0000000000000000000145 /* ThemeEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeEnvironment.swift; sourceTree = "<group>"; };
+		AA0000000000000000000146 /* MotionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionPolicy.swift; sourceTree = "<group>"; };
+		AA0000000000000000000147 /* MoneyFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoneyFormat.swift; sourceTree = "<group>"; };
+		AA0000000000000000000148 /* AbacusComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AbacusComponents.swift; sourceTree = "<group>"; };
+		AA0000000000000000000149 /* StatusViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusViews.swift; sourceTree = "<group>"; };
+		AA000000000000000000014A /* LedgerSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerSession.swift; sourceTree = "<group>"; };
+		AA000000000000000000014B /* AppRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRoute.swift; sourceTree = "<group>"; };
+		AA000000000000000000014C /* NavigationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationCoordinator.swift; sourceTree = "<group>"; };
+		AA000000000000000000014D /* MainShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainShell.swift; sourceTree = "<group>"; };
+		AA000000000000000000014E /* OverviewViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewViewModel.swift; sourceTree = "<group>"; };
+		AA000000000000000000014F /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000150 /* QuickEntryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickEntryViewModel.swift; sourceTree = "<group>"; };
+		AA0000000000000000000151 /* QuickEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickEntryView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000152 /* LedgerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerViewModel.swift; sourceTree = "<group>"; };
+		AA0000000000000000000153 /* LedgerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000154 /* BudgetsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BudgetsViewModel.swift; sourceTree = "<group>"; };
+		AA0000000000000000000155 /* BudgetsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BudgetsView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000156 /* CategoriesViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoriesViewModel.swift; sourceTree = "<group>"; };
+		AA0000000000000000000157 /* CategoriesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoriesView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000158 /* LockViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockViews.swift; sourceTree = "<group>"; };
+		AA0000000000000000000159 /* LedgerPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerPaths.swift; sourceTree = "<group>"; };
+		AA000000000000000000015A /* AppLaunchOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLaunchOptions.swift; sourceTree = "<group>"; };
+		AA000000000000000000015B /* LedgerFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerFactory.swift; sourceTree = "<group>"; };
+		AA000000000000000000015C /* UIFixtureSeeder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIFixtureSeeder.swift; sourceTree = "<group>"; };
+		AA000000000000000000015D /* AppComposition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppComposition.swift; sourceTree = "<group>"; };
+		AA0000000000000000000160 /* P3TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3TestSupport.swift; sourceTree = "<group>"; };
+		AA0000000000000000000161 /* P3VerticalSliceIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3VerticalSliceIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000162 /* P3ViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3ViewModelTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000163 /* P3MotionAndThemeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3MotionAndThemeTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000164 /* P3FixtureSeederTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3FixtureSeederTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000165 /* P3QuickEntryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3QuickEntryUITests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000166 /* P3NavigationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3NavigationUITests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000167 /* P3ScreenshotUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P3ScreenshotUITests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000168 /* SavingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavingsViewModel.swift; sourceTree = "<group>"; };
+		AA0000000000000000000169 /* SavingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavingsView.swift; sourceTree = "<group>"; };
+		AA000000000000000000016A /* ProvenanceMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProvenanceMigration.swift; sourceTree = "<group>"; };
+		AA000000000000000000016B /* P4ProvenanceIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P4ProvenanceIntegrationTests.swift; sourceTree = "<group>"; };
+		AA000000000000000000016C /* P4RecoveryIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P4RecoveryIntegrationTests.swift; sourceTree = "<group>"; };
+		AA000000000000000000016D /* P4SavingsViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P4SavingsViewModelTests.swift; sourceTree = "<group>"; };
+		AA000000000000000000016E /* P4SavingsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P4SavingsUITests.swift; sourceTree = "<group>"; };
+		AA000000000000000000016F /* P5TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P5TestSupport.swift; sourceTree = "<group>"; };
+		AA0000000000000000000170 /* P5SettlementIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P5SettlementIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000180 /* SecurityEnvelope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityEnvelope.swift; sourceTree = "<group>"; };
+		AA0000000000000000000181 /* LocalKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalKeychain.swift; sourceTree = "<group>"; };
+		AA0000000000000000000182 /* GenerationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenerationStore.swift; sourceTree = "<group>"; };
+		AA0000000000000000000183 /* LedgerValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerValidation.swift; sourceTree = "<group>"; };
+		AA0000000000000000000184 /* SecuritySettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecuritySettingsStore.swift; sourceTree = "<group>"; };
+		AA0000000000000000000185 /* EncryptedBackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EncryptedBackupService.swift; sourceTree = "<group>"; };
+		AA0000000000000000000186 /* CSVExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSVExportService.swift; sourceTree = "<group>"; };
+		AA0000000000000000000187 /* GenerationRestoreService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenerationRestoreService.swift; sourceTree = "<group>"; };
+		AA0000000000000000000188 /* BackupRetention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupRetention.swift; sourceTree = "<group>"; };
+		AA0000000000000000000189 /* AppLifecycleMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycleMonitor.swift; sourceTree = "<group>"; };
+		AA000000000000000000018A /* SecuritySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecuritySettingsView.swift; sourceTree = "<group>"; };
+		AA000000000000000000018B /* P6SecurityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P6SecurityTests.swift; sourceTree = "<group>"; };
+		AA000000000000000000018C /* P6BackupRestoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P6BackupRestoreTests.swift; sourceTree = "<group>"; };
+		AA000000000000000000018D /* P6SecurityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P6SecurityUITests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000201 /* Abacus.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Abacus.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000202 /* AbacusAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AbacusAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000203 /* AbacusUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AbacusUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000190 /* RecurringService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecurringService.swift; sourceTree = "<group>"; };
+		AA0000000000000000000191 /* P7SystemServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P7SystemServices.swift; sourceTree = "<group>"; };
+		AA0000000000000000000192 /* RecurringView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecurringView.swift; sourceTree = "<group>"; };
+		AA0000000000000000000193 /* UIDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIDiagnostics.swift; sourceTree = "<group>"; };
+		AA0000000000000000000194 /* P7RecurringIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P7RecurringIntegrationTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000195 /* P7SystemUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P7SystemUITests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000196 /* ApplicationIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationIcon.swift; sourceTree = "<group>"; };
+		AA0000000000000000000197 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Resources/AppIcon.icns; sourceTree = "<group>"; };
+		AA0000000000000000000198 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AA0000000000000000000701 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000351 /* AbacusCore in Frameworks */,
+				AA0000000000000000000352 /* GRDB in Frameworks */,
+				AA0000000000000000000353 /* SQLCipher in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000702 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000354 /* AbacusCore in Frameworks */,
+				AA0000000000000000000355 /* GRDB in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000703 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AA0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000010 /* AbacusApp */,
+				AA0000000000000000000020 /* AbacusAppTests */,
+				AA0000000000000000000030 /* AbacusUITests */,
+				AA0000000000000000000060 /* Fixtures */,
+				AA0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000201 /* Abacus.app */,
+				AA0000000000000000000202 /* AbacusAppTests.xctest */,
+				AA0000000000000000000203 /* AbacusUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000010 /* AbacusApp */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000197 /* AppIcon.icns */,
+				AA0000000000000000000198 /* Info.plist */,
+				AA0000000000000000000011 /* App */,
+				AA00000000000000000000A0 /* SharedUI */,
+				AA00000000000000000000A5 /* Navigation */,
+				AA00000000000000000000A6 /* Features */,
+				AA0000000000000000000012 /* Infrastructure */,
+			);
+			path = AbacusApp;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000011 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000101 /* AbacusApp.swift */,
+				AA0000000000000000000140 /* AppModel.swift */,
+				AA0000000000000000000141 /* AppRootView.swift */,
+				AA0000000000000000000102 /* P0PlaceholderView.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000012 /* Infrastructure */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000103 /* InfrastructureError.swift */,
+				AA0000000000000000000013 /* Crypto */,
+				AA0000000000000000000014 /* Storage */,
+				AA00000000000000000000AD /* Composition */,
+			);
+			path = Infrastructure;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000013 /* Crypto */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000104 /* KeyEnvelope.swift */,
+				AA0000000000000000000180 /* SecurityEnvelope.swift */,
+				AA0000000000000000000181 /* LocalKeychain.swift */,
+			);
+			path = Crypto;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000014 /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000105 /* SQLCipherDatabase.swift */,
+				AA0000000000000000000106 /* ConsistentExportService.swift */,
+				AA0000000000000000000108 /* LedgerSchema.swift */,
+				AA0000000000000000000109 /* GRDBLedgerStore.swift */,
+				AA000000000000000000016A /* ProvenanceMigration.swift */,
+				AA0000000000000000000182 /* GenerationStore.swift */,
+				AA0000000000000000000183 /* LedgerValidation.swift */,
+				AA0000000000000000000184 /* SecuritySettingsStore.swift */,
+				AA0000000000000000000185 /* EncryptedBackupService.swift */,
+				AA0000000000000000000186 /* CSVExportService.swift */,
+				AA0000000000000000000187 /* GenerationRestoreService.swift */,
+				AA0000000000000000000188 /* BackupRetention.swift */,
+			);
+			path = Storage;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000020 /* AbacusAppTests */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000121 /* TestSupport.swift */,
+				AA0000000000000000000122 /* KeyEnvelopeTests.swift */,
+				AA0000000000000000000123 /* SQLCipherIntegrationTests.swift */,
+				AA0000000000000000000124 /* ExportRestoreTests.swift */,
+				AA0000000000000000000125 /* P2TestSupport.swift */,
+				AA0000000000000000000126 /* P2SchemaIntegrationTests.swift */,
+				AA0000000000000000000127 /* P2CoordinatorIntegrationTests.swift */,
+				AA0000000000000000000128 /* P2ScenarioIntegrationTests.swift */,
+				AA0000000000000000000160 /* P3TestSupport.swift */,
+				AA0000000000000000000161 /* P3VerticalSliceIntegrationTests.swift */,
+				AA0000000000000000000162 /* P3ViewModelTests.swift */,
+				AA0000000000000000000163 /* P3MotionAndThemeTests.swift */,
+				AA0000000000000000000164 /* P3FixtureSeederTests.swift */,
+				AA000000000000000000016B /* P4ProvenanceIntegrationTests.swift */,
+				AA000000000000000000016C /* P4RecoveryIntegrationTests.swift */,
+				AA000000000000000000016D /* P4SavingsViewModelTests.swift */,
+				AA000000000000000000016F /* P5TestSupport.swift */,
+				AA0000000000000000000170 /* P5SettlementIntegrationTests.swift */,
+				AA000000000000000000018B /* P6SecurityTests.swift */,
+				AA000000000000000000018C /* P6BackupRestoreTests.swift */,
+				AA0000000000000000000194 /* P7RecurringIntegrationTests.swift */,
+			);
+			path = AbacusAppTests;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000030 /* AbacusUITests */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000131 /* AbacusSmokeUITests.swift */,
+				AA0000000000000000000165 /* P3QuickEntryUITests.swift */,
+				AA0000000000000000000166 /* P3NavigationUITests.swift */,
+				AA0000000000000000000167 /* P3ScreenshotUITests.swift */,
+				AA000000000000000000018D /* P6SecurityUITests.swift */,
+				AA0000000000000000000195 /* P7SystemUITests.swift */,
+				AA000000000000000000016E /* P4SavingsUITests.swift */,
+			);
+			path = AbacusUITests;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000060 /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000107 /* p0-fixture.json */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A0 /* SharedUI */ = {
+			isa = PBXGroup;
+			children = (
+				AA00000000000000000000A1 /* Theme */,
+				AA00000000000000000000A2 /* Motion */,
+				AA00000000000000000000A3 /* Components */,
+				AA00000000000000000000A4 /* Session */,
+			);
+			path = SharedUI;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A1 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000196 /* ApplicationIcon.swift */,
+				AA0000000000000000000142 /* ThemeID.swift */,
+				AA0000000000000000000143 /* ThemePalette.swift */,
+				AA0000000000000000000144 /* DesignTokens.swift */,
+				AA0000000000000000000145 /* ThemeEnvironment.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A2 /* Motion */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000146 /* MotionPolicy.swift */,
+				AA0000000000000000000193 /* UIDiagnostics.swift */,
+			);
+			path = Motion;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A3 /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000147 /* MoneyFormat.swift */,
+				AA0000000000000000000148 /* AbacusComponents.swift */,
+				AA0000000000000000000149 /* StatusViews.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A4 /* Session */ = {
+			isa = PBXGroup;
+			children = (
+				AA000000000000000000014A /* LedgerSession.swift */,
+			);
+			path = Session;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A5 /* Navigation */ = {
+			isa = PBXGroup;
+			children = (
+				AA000000000000000000014B /* AppRoute.swift */,
+				AA000000000000000000014C /* NavigationCoordinator.swift */,
+				AA000000000000000000014D /* MainShell.swift */,
+			);
+			path = Navigation;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A6 /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				AA00000000000000000000A7 /* Overview */,
+				AA00000000000000000000A8 /* QuickEntry */,
+				AA00000000000000000000A9 /* Ledger */,
+				AA00000000000000000000AA /* Budgets */,
+				AA00000000000000000000AB /* Categories */,
+				AA00000000000000000000AC /* Lock */,
+				AA00000000000000000000AE /* Savings */,
+				AA00000000000000000000AF /* Recurring */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A7 /* Overview */ = {
+			isa = PBXGroup;
+			children = (
+				AA000000000000000000014E /* OverviewViewModel.swift */,
+				AA000000000000000000014F /* OverviewView.swift */,
+			);
+			path = Overview;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A8 /* QuickEntry */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000150 /* QuickEntryViewModel.swift */,
+				AA0000000000000000000151 /* QuickEntryView.swift */,
+			);
+			path = QuickEntry;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000A9 /* Ledger */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000152 /* LedgerViewModel.swift */,
+				AA0000000000000000000153 /* LedgerView.swift */,
+			);
+			path = Ledger;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000AA /* Budgets */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000154 /* BudgetsViewModel.swift */,
+				AA0000000000000000000155 /* BudgetsView.swift */,
+			);
+			path = Budgets;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000AB /* Categories */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000156 /* CategoriesViewModel.swift */,
+				AA0000000000000000000157 /* CategoriesView.swift */,
+			);
+			path = Categories;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000AC /* Lock */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000158 /* LockViews.swift */,
+				AA000000000000000000018A /* SecuritySettingsView.swift */,
+			);
+			path = Lock;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000AD /* Composition */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000159 /* LedgerPaths.swift */,
+				AA000000000000000000015A /* AppLaunchOptions.swift */,
+				AA000000000000000000015B /* LedgerFactory.swift */,
+				AA000000000000000000015C /* UIFixtureSeeder.swift */,
+				AA000000000000000000015D /* AppComposition.swift */,
+				AA0000000000000000000189 /* AppLifecycleMonitor.swift */,
+				AA0000000000000000000191 /* P7SystemServices.swift */,
+				AA0000000000000000000190 /* RecurringService.swift */,
+			);
+			path = Composition;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000AE /* Savings */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000168 /* SavingsViewModel.swift */,
+				AA0000000000000000000169 /* SavingsView.swift */,
+			);
+			path = Savings;
+			sourceTree = "<group>";
+		};
+		AA00000000000000000000AF /* Recurring */ = {
+            isa = PBXGroup;
+            children = (AA0000000000000000000192 /* RecurringView.swift */,);
+            path = Recurring;
+            sourceTree = "<group>";
+        };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AA0000000000000000000401 /* Abacus */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000510 /* Build configuration list for PBXNativeTarget "Abacus" */;
+			buildPhases = (
+				AA0000000000000000000801 /* Sources */,
+				AA0000000000000000000701 /* Frameworks */,
+				AA0000000000000000000901 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Abacus;
+			packageProductDependencies = (
+				AA0000000000000000000611 /* AbacusCore */,
+				AA0000000000000000000612 /* GRDB */,
+				AA0000000000000000000613 /* SQLCipher */,
+			);
+			productName = Abacus;
+			productReference = AA0000000000000000000201 /* Abacus.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AA0000000000000000000402 /* AbacusAppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000520 /* Build configuration list for PBXNativeTarget "AbacusAppTests" */;
+			buildPhases = (
+				AA0000000000000000000802 /* Sources */,
+				AA0000000000000000000702 /* Frameworks */,
+				AA0000000000000000000902 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA0000000000000000000621 /* PBXTargetDependency */,
+			);
+			name = AbacusAppTests;
+			packageProductDependencies = (
+				AA0000000000000000000614 /* AbacusCore */,
+				AA0000000000000000000615 /* GRDB */,
+			);
+			productName = AbacusAppTests;
+			productReference = AA0000000000000000000202 /* AbacusAppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		AA0000000000000000000403 /* AbacusUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000530 /* Build configuration list for PBXNativeTarget "AbacusUITests" */;
+			buildPhases = (
+				AA0000000000000000000803 /* Sources */,
+				AA0000000000000000000703 /* Frameworks */,
+				AA0000000000000000000903 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA0000000000000000000622 /* PBXTargetDependency */,
+			);
+			name = AbacusUITests;
+			productName = AbacusUITests;
+			productReference = AA0000000000000000000203 /* AbacusUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AA0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					AA0000000000000000000401 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					AA0000000000000000000402 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = AA0000000000000000000401;
+					};
+					AA0000000000000000000403 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = AA0000000000000000000401;
+					};
+				};
+			};
+			buildConfigurationList = AA0000000000000000000500 /* Build configuration list for PBXProject "Abacus" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = AA0000000000000000000002;
+			packageReferences = (
+				AA0000000000000000000601 /* XCLocalSwiftPackageReference "AbacusCore" */,
+				AA0000000000000000000602 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
+				AA0000000000000000000603 /* XCRemoteSwiftPackageReference "SQLCipher.swift" */,
+			);
+			productRefGroup = AA0000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AA0000000000000000000401 /* Abacus */,
+				AA0000000000000000000402 /* AbacusAppTests */,
+				AA0000000000000000000403 /* AbacusUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AA0000000000000000000901 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000497 /* AppIcon.icns in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000902 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000903 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AA0000000000000000000801 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000301 /* AbacusApp.swift in Sources */,
+				AA0000000000000000000302 /* P0PlaceholderView.swift in Sources */,
+				AA0000000000000000000303 /* InfrastructureError.swift in Sources */,
+				AA0000000000000000000304 /* KeyEnvelope.swift in Sources */,
+				AA0000000000000000000305 /* SQLCipherDatabase.swift in Sources */,
+				AA0000000000000000000306 /* ConsistentExportService.swift in Sources */,
+				AA0000000000000000000307 /* LedgerSchema.swift in Sources */,
+				AA0000000000000000000308 /* GRDBLedgerStore.swift in Sources */,
+				AA0000000000000000000430 /* AppModel.swift in Sources */,
+				AA0000000000000000000431 /* AppRootView.swift in Sources */,
+				AA0000000000000000000432 /* ThemeID.swift in Sources */,
+				AA0000000000000000000433 /* ThemePalette.swift in Sources */,
+				AA0000000000000000000434 /* DesignTokens.swift in Sources */,
+				AA0000000000000000000435 /* ThemeEnvironment.swift in Sources */,
+				AA0000000000000000000496 /* ApplicationIcon.swift in Sources */,
+				AA0000000000000000000436 /* MotionPolicy.swift in Sources */,
+				AA0000000000000000000437 /* MoneyFormat.swift in Sources */,
+				AA0000000000000000000438 /* AbacusComponents.swift in Sources */,
+				AA0000000000000000000439 /* StatusViews.swift in Sources */,
+				AA000000000000000000043A /* LedgerSession.swift in Sources */,
+				AA000000000000000000043B /* AppRoute.swift in Sources */,
+				AA000000000000000000043C /* NavigationCoordinator.swift in Sources */,
+				AA000000000000000000043D /* MainShell.swift in Sources */,
+				AA000000000000000000043E /* OverviewViewModel.swift in Sources */,
+				AA000000000000000000043F /* OverviewView.swift in Sources */,
+				AA0000000000000000000440 /* QuickEntryViewModel.swift in Sources */,
+				AA0000000000000000000441 /* QuickEntryView.swift in Sources */,
+				AA0000000000000000000442 /* LedgerViewModel.swift in Sources */,
+				AA0000000000000000000443 /* LedgerView.swift in Sources */,
+				AA0000000000000000000444 /* BudgetsViewModel.swift in Sources */,
+				AA0000000000000000000445 /* BudgetsView.swift in Sources */,
+				AA0000000000000000000446 /* CategoriesViewModel.swift in Sources */,
+				AA0000000000000000000447 /* CategoriesView.swift in Sources */,
+				AA0000000000000000000448 /* LockViews.swift in Sources */,
+				AA0000000000000000000449 /* LedgerPaths.swift in Sources */,
+				AA000000000000000000044A /* AppLaunchOptions.swift in Sources */,
+				AA000000000000000000044B /* LedgerFactory.swift in Sources */,
+				AA000000000000000000044C /* UIFixtureSeeder.swift in Sources */,
+				AA000000000000000000044D /* AppComposition.swift in Sources */,
+				AA0000000000000000000480 /* SecurityEnvelope.swift in Sources */,
+				AA0000000000000000000481 /* LocalKeychain.swift in Sources */,
+				AA0000000000000000000482 /* GenerationStore.swift in Sources */,
+				AA0000000000000000000483 /* LedgerValidation.swift in Sources */,
+				AA0000000000000000000484 /* SecuritySettingsStore.swift in Sources */,
+				AA0000000000000000000485 /* EncryptedBackupService.swift in Sources */,
+				AA0000000000000000000486 /* CSVExportService.swift in Sources */,
+				AA0000000000000000000487 /* GenerationRestoreService.swift in Sources */,
+				AA0000000000000000000488 /* BackupRetention.swift in Sources */,
+				AA0000000000000000000489 /* AppLifecycleMonitor.swift in Sources */,
+				AA0000000000000000000493 /* UIDiagnostics.swift in Sources */,
+				AA0000000000000000000492 /* RecurringView.swift in Sources */,
+				AA0000000000000000000491 /* P7SystemServices.swift in Sources */,
+				AA0000000000000000000490 /* RecurringService.swift in Sources */,
+				AA000000000000000000048A /* SecuritySettingsView.swift in Sources */,
+				AA000000000000000000044E /* SavingsViewModel.swift in Sources */,
+				AA000000000000000000044F /* SavingsView.swift in Sources */,
+				AA0000000000000000000460 /* ProvenanceMigration.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000802 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000321 /* TestSupport.swift in Sources */,
+				AA0000000000000000000322 /* KeyEnvelopeTests.swift in Sources */,
+				AA0000000000000000000323 /* SQLCipherIntegrationTests.swift in Sources */,
+				AA0000000000000000000324 /* ExportRestoreTests.swift in Sources */,
+				AA0000000000000000000325 /* P2TestSupport.swift in Sources */,
+				AA0000000000000000000326 /* P2SchemaIntegrationTests.swift in Sources */,
+				AA0000000000000000000327 /* P2CoordinatorIntegrationTests.swift in Sources */,
+				AA0000000000000000000328 /* P2ScenarioIntegrationTests.swift in Sources */,
+				AA0000000000000000000450 /* P3TestSupport.swift in Sources */,
+				AA0000000000000000000451 /* P3VerticalSliceIntegrationTests.swift in Sources */,
+				AA0000000000000000000452 /* P3ViewModelTests.swift in Sources */,
+				AA0000000000000000000453 /* P3MotionAndThemeTests.swift in Sources */,
+				AA0000000000000000000454 /* P3FixtureSeederTests.swift in Sources */,
+				AA0000000000000000000461 /* P4ProvenanceIntegrationTests.swift in Sources */,
+				AA0000000000000000000462 /* P4RecoveryIntegrationTests.swift in Sources */,
+				AA0000000000000000000463 /* P4SavingsViewModelTests.swift in Sources */,
+				AA0000000000000000000465 /* P5TestSupport.swift in Sources */,
+				AA0000000000000000000466 /* P5SettlementIntegrationTests.swift in Sources */,
+				AA000000000000000000048B /* P6SecurityTests.swift in Sources */,
+				AA000000000000000000048C /* P6BackupRestoreTests.swift in Sources */,
+				AA0000000000000000000494 /* P7RecurringIntegrationTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000000803 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000331 /* AbacusSmokeUITests.swift in Sources */,
+				AA0000000000000000000455 /* P3QuickEntryUITests.swift in Sources */,
+				AA0000000000000000000456 /* P3NavigationUITests.swift in Sources */,
+				AA0000000000000000000457 /* P3ScreenshotUITests.swift in Sources */,
+				AA000000000000000000048D /* P6SecurityUITests.swift in Sources */,
+				AA0000000000000000000495 /* P7SystemUITests.swift in Sources */,
+				AA0000000000000000000464 /* P4SavingsUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AA0000000000000000000621 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000401 /* Abacus */;
+			targetProxy = AA0000000000000000000631 /* PBXContainerItemProxy */;
+		};
+		AA0000000000000000000622 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000401 /* Abacus */;
+			targetProxy = AA0000000000000000000632 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		AA0000000000000000000501 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000502 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		AA0000000000000000000511 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AbacusApp/Abacus.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Abacus;
+				INFOPLIST_FILE = AbacusApp/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abacus.local.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000512 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				OTHER_CODE_SIGN_FLAGS = "--timestamp";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ABACUS_LOCAL_SELF_USE";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Abacus;
+				INFOPLIST_FILE = AbacusApp/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abacus.local.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		AA0000000000000000000521 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abacus.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Abacus.app/Contents/MacOS/Abacus";
+			};
+			name = Debug;
+		};
+		AA0000000000000000000522 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abacus.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Abacus.app/Contents/MacOS/Abacus";
+			};
+			name = Release;
+		};
+		AA0000000000000000000531 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abacus.app.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TEST_TARGET_NAME = Abacus;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000532 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abacus.app.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TEST_TARGET_NAME = Abacus;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AA0000000000000000000500 /* Build configuration list for PBXProject "Abacus" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000501 /* Debug */,
+				AA0000000000000000000502 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000510 /* Build configuration list for PBXNativeTarget "Abacus" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000511 /* Debug */,
+				AA0000000000000000000512 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000520 /* Build configuration list for PBXNativeTarget "AbacusAppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000521 /* Debug */,
+				AA0000000000000000000522 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000530 /* Build configuration list for PBXNativeTarget "AbacusUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000531 /* Debug */,
+				AA0000000000000000000532 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AA0000000000000000000601 /* XCLocalSwiftPackageReference "AbacusCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = AbacusCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AA0000000000000000000602 /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sqlcipher/GRDB.swift.git";
+			requirement = {
+				kind = exactVersion;
+				version = 7.11.1;
+			};
+		};
+		AA0000000000000000000603 /* XCRemoteSwiftPackageReference "SQLCipher.swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sqlcipher/SQLCipher.swift.git";
+			requirement = {
+				kind = exactVersion;
+				version = 4.19.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AA0000000000000000000611 /* AbacusCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AbacusCore;
+		};
+		AA0000000000000000000612 /* GRDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000000602 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
+			productName = GRDB;
+		};
+		AA0000000000000000000613 /* SQLCipher */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000000603 /* XCRemoteSwiftPackageReference "SQLCipher.swift" */;
+			productName = SQLCipher;
+		};
+		AA0000000000000000000614 /* AbacusCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AbacusCore;
+		};
+		AA0000000000000000000615 /* GRDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000000602 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
+			productName = GRDB;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AA0000000000000000000001 /* Project object */;
+}

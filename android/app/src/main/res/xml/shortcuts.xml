@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_entry"
+        android:enabled="true"
+        android:icon="@drawable/ic_add"
+        android:shortcutShortLabel="@string/quick_entry_label"
+        android:shortcutLongLabel="@string/quick_entry_long_label">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.abacus.app.android.QuickEntryActivity"
+            android:targetPackage="com.abacus.app" />
+    </shortcut>
+</shortcuts>

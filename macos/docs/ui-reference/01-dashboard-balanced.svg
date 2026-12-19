@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#172033" flood-opacity="0.18"/>
+    </filter>
+    <linearGradient id="chartBlue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3478F6"/>
+      <stop offset="1" stop-color="#82ACFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="1440" height="900" fill="#eef0f4"/>
+  <text x="70" y="38" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="18" font-weight="600" fill="#30333a">UI 参考 01 · 总览首页 / 均衡总览</text>
+  <g filter="url(#shadow)">
+    <rect x="70" y="60" width="1300" height="780" rx="24" fill="#f7f7f9"/>
+    <path d="M94 60h1252a24 24 0 0 1 24 24v36H70V84a24 24 0 0 1 24-24z" fill="#eceef2"/>
+    <circle cx="100" cy="90" r="7" fill="#ff5f57"/><circle cx="124" cy="90" r="7" fill="#febc2e"/><circle cx="148" cy="90" r="7" fill="#28c840"/>
+    <text x="720" y="96" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="14" font-weight="600" fill="#565961">Abacus</text>
+    <rect x="70" y="120" width="240" height="720" fill="#e8eaf0"/>
+    <text x="100" y="165" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="24" font-weight="700" fill="#20242b">Abacus</text>
+    <text x="100" y="192" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="12" fill="#7a7f88">本地 · 已加密</text>
+    <rect x="88" y="225" width="204" height="42" rx="10" fill="#d5e3ff"/>
+    <text x="108" y="252" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" font-weight="600" fill="#175ac6">●  总览</text>
+    <text x="108" y="305" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#40444c">○  账目流水</text>
+    <text x="108" y="353" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#40444c">○  预算</text>
+    <text x="108" y="401" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#40444c">○  储蓄</text>
+    <text x="108" y="449" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#40444c">○  统计</text>
+    <text x="108" y="497" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#40444c">○  分类</text>
+    <line x1="100" y1="532" x2="280" y2="532" stroke="#cfd2d9"/>
+    <text x="108" y="576" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#5d6169">最近删除</text>
+    <text x="108" y="624" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="15" fill="#5d6169">设置</text>
+    <circle cx="116" cy="790" r="18" fill="#cad6ec"/>
+    <text x="145" y="795" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif" font-size="13" fill="#5a5f68">仅本机使用</text>
+  </g>
+
+  <g font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">
+    <text x="350" y="178" font-size="30" font-weight="700" fill="#1f2329">下午好</text>
+    <text x="350" y="207" font-size="14" fill="#737880">2026 年 9 月 22 日 · 星期二</text>
+    <rect x="1190" y="157" width="132" height="46" rx="11" fill="#1f2329"/>
+    <text x="1256" y="186" text-anchor="middle" font-size="15" font-weight="600" fill="#ffffff">＋ 记一笔</text>
+
+    <g>
+      <rect x="350" y="235" width="295" height="112" rx="16" fill="#ffffff"/>
+      <text x="374" y="270" font-size="13" fill="#777c85">今日支出</text>
+      <text x="374" y="317" font-size="30" font-weight="700" fill="#20242a">¥128.50</text>
+      <text x="604" y="318" text-anchor="end" font-size="12" fill="#7b8088">3 笔</text>
+      <rect x="665" y="235" width="295" height="112" rx="16" fill="#ffffff"/>
+      <text x="689" y="270" font-size="13" fill="#777c85">本月支出</text>
+      <text x="689" y="317" font-size="30" font-weight="700" fill="#20242a">¥3,260.00</text>
+      <text x="919" y="318" text-anchor="end" font-size="12" fill="#7b8088">自然月</text>
+      <rect x="980" y="235" width="342" height="112" rx="16" fill="#ffffff"/>
+      <text x="1004" y="270" font-size="13" fill="#777c85">储蓄</text>
+      <text x="1004" y="317" font-size="30" font-weight="700" fill="#20242a">¥5,200.00</text>
+      <text x="1280" y="318" text-anchor="end" font-size="12" fill="#2f8c5a">本月 +¥1,200</text>
+    </g>
+
+    <rect x="350" y="369" width="610" height="252" rx="16" fill="#ffffff"/>
+    <text x="374" y="404" font-size="16" font-weight="600" fill="#252930">近 7 日支出</text>
+    <text x="927" y="404" text-anchor="end" font-size="13" fill="#757b84">合计 ¥826.50</text>
+    <line x1="390" y1="558" x2="920" y2="558" stroke="#dfe2e8"/>
+    <line x1="390" y1="480" x2="920" y2="480" stroke="#edf0f4"/>
+    <g fill="url(#chartBlue)">
+      <rect x="420" y="513" width="42" height="45" rx="6"/>
+      <rect x="490" y="480" width="42" height="78" rx="6"/>
+      <rect x="560" y="499" width="42" height="59" rx="6"/>
+      <rect x="630" y="424" width="42" height="134" rx="6"/>
+      <rect x="700" y="489" width="42" height="69" rx="6"/>
+      <rect x="770" y="455" width="42" height="103" rx="6"/>
+      <rect x="840" y="494" width="42" height="64" rx="6" fill="#3478F6"/>
+    </g>
+    <g font-size="11" fill="#7f848d" text-anchor="middle">
+      <text x="441" y="582">周三</text><text x="511" y="582">周四</text><text x="581" y="582">周五</text><text x="651" y="582">周六</text><text x="721" y="582">周日</text><text x="791" y="582">周一</text><text x="861" y="582">今天</text>
+    </g>
+
+    <rect x="980" y="369" width="342" height="252" rx="16" fill="#ffffff"/>
+    <text x="1004" y="404" font-size="16" font-weight="600" fill="#252930">进行中的预算</text>
+    <text x="1298" y="404" text-anchor="end" font-size="12" fill="#3478F6">查看全部</text>
+    <text x="1004" y="450" font-size="14" font-weight="600" fill="#353940">日常预算</text>
+    <text x="1298" y="450" text-anchor="end" font-size="13" fill="#575c65">剩余 ¥4,740</text>
+    <rect x="1004" y="465" width="294" height="9" rx="5" fill="#e7eaf0"/><rect x="1004" y="465" width="121" height="9" rx="5" fill="#3478F6"/>
+    <text x="1004" y="495" font-size="11" fill="#8a8f97">2026/8/27 — 2027/1/8</text>
+    <text x="1004" y="537" font-size="14" font-weight="600" fill="#353940">餐饮预算</text>
+    <text x="1298" y="537" text-anchor="end" font-size="13" fill="#575c65">剩余 ¥680</text>
+    <rect x="1004" y="552" width="294" height="9" rx="5" fill="#e7eaf0"/><rect x="1004" y="552" width="194" height="9" rx="5" fill="#F2A33A"/>
+    <text x="1004" y="582" font-size="11" fill="#8a8f97">9 月预算</text>
+
+    <rect x="350" y="641" width="972" height="157" rx="16" fill="#ffffff"/>
+    <text x="374" y="676" font-size="16" font-weight="600" fill="#252930">最近账目</text>
+    <text x="1298" y="676" text-anchor="end" font-size="12" fill="#3478F6">查看流水</text>
+    <line x1="374" y1="699" x2="1298" y2="699" stroke="#edf0f4"/>
+    <circle cx="395" cy="727" r="14" fill="#ffe8cf"/><text x="422" y="731" font-size="14" fill="#333840">午餐</text><text x="720" y="731" font-size="12" fill="#7d828a">餐饮 · 日常预算、餐饮预算</text><text x="1288" y="731" text-anchor="end" font-size="14" font-weight="600" fill="#d15151">−¥38.00</text>
+    <circle cx="395" cy="765" r="14" fill="#dceaff"/><text x="422" y="769" font-size="14" fill="#333840">地铁</text><text x="720" y="769" font-size="12" fill="#7d828a">交通 · 日常预算</text><text x="1288" y="769" text-anchor="end" font-size="14" font-weight="600" fill="#d15151">−¥6.00</text>
+  </g>
+</svg>
