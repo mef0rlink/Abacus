@@ -18,6 +18,13 @@ if ($webBytes -gt 307200) {
 }
 
 Write-Host "=== 2. Static Invariants, Format, Clippy & Workspace Tests ==="
+if (-not $env:OPENSSL_SRC_PERL -and (Test-Path "C:\Strawberry\perl\bin\perl.exe")) {
+    $env:OPENSSL_SRC_PERL = "C:\Strawberry\perl\bin\perl.exe"
+}
+
+cargo fetch --locked
+if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed" }
+
 python scripts/check-invariants.py --root .
 if ($LASTEXITCODE -ne 0) { throw "check-invariants failed" }
 
