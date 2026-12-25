@@ -4,14 +4,14 @@
 
 # Abacus
 
-An offline, locally encrypted personal ledger app built natively for **macOS (SwiftUI)** and **Android (Jetpack Compose)**.
+An offline, locally encrypted personal ledger app built for **macOS (SwiftUI)**, **Android (Jetpack Compose)**, and **Windows (Tauri 2 + Rust + Preact)**.
 
 - **Zero Network Permissions**: Declares no network permissions/entitlements and never connects to any remote server. All ledger data stays exclusively on your device.
-- **End-to-End Local Encryption**: Uses **SQLCipher** across the entire database lifecycle, protected by an app password, an offline Recovery Key, and optional biometric unlock (Touch ID on macOS / Class 3 strong biometrics on Android).
+- **End-to-End Local Encryption**: Uses **SQLCipher** across the entire database lifecycle, protected by an app password, an offline Recovery Key, and optional biometric unlock (Touch ID on macOS / Class 3 strong biometrics on Android / Windows Hello on Windows).
 - **Three Built-In Themes**: System Light, Warm Ledger, and Dark Dashboard, with theme-matched dynamic app icons.
 - **Complete Personal Ledger Features**: Expenses, income allocation, refunds, quick entry, budgets with archival & savings rollover, fund source tracking, savings transfers & repayment, recurring expenses, local reminders, category management, history filtering & editing, Trash recovery/purge, cross-platform encrypted backup/restore (`ABACUSB1`), and CSV export.
 
-> **Language Note**: The in-app UI on both macOS and Android is currently **Simplified Chinese only** (with currency formatted in `¥`).
+> **Language Note**: The in-app UI is currently **Simplified Chinese only** (with currency formatted in `¥`).
 
 ## Repository Layout
 
@@ -22,6 +22,8 @@ Abacus/
 │   └── USER_GUIDE.zh-CN.md    # 使用指南（简体中文）
 ├── macos/                     # Native macOS app (Swift / SwiftUI / SQLCipher)
 ├── android/                   # Native Android app (Kotlin / Jetpack Compose / SQLCipher)
+├── windows/                   # Desktop Windows app (Tauri 2 / Rust / Preact / SQLCipher)
+├── .github/workflows/         # Manual Windows release build workflow (workflow_dispatch)
 ├── README.md                  # Project overview (English)
 └── README.zh-CN.md            # 项目说明（简体中文）
 ```
@@ -62,3 +64,9 @@ For detailed instructions on every feature, see the [User Guide (EN)](docs/USER_
   - Pure JVM core tests: `./gradlew :core:test`
   - Build Debug APK: `./gradlew :app:assembleDebug`
   - Build Release APK: `./gradlew :app:assembleRelease` (requires your own local `keystore.properties`)
+
+### Windows (`windows/`)
+
+- **Requirements**: Rust (`stable`, `clippy`, `rustfmt`, `x86_64-pc-windows-msvc`), Node.js `>= 20`, and on Windows 10/11: WebView2 runtime + NSIS.
+- From `windows/` on Windows: run `pwsh scripts/build-windows.ps1` (frontend build/test → static invariant gates → Release build → NSIS installer & portable ZIP → size assertions & SHA-256).
+- Or trigger the **Build Windows Release** workflow manually (`workflow_dispatch`) in GitHub Actions.

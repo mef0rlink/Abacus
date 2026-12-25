@@ -1,0 +1,53 @@
+{
+  "fixture_version": 1,
+  "clock": "2026-09-22T12:00:00+08:00",
+  "timezone": "Asia/Shanghai",
+  "locale": "zh-Hans",
+  "currency": "CNY",
+  "preset_categories": [
+    "餐饮",
+    "交通",
+    "购物",
+    "住房",
+    "娱乐",
+    "医疗",
+    "教育",
+    "旅行",
+    "订阅",
+    "其他"
+  ],
+  "seed_samples": [
+    {
+      "id": "sample-expense-lunch",
+      "kind": "expense",
+      "amount_cents": 3850,
+      "category": "餐饮",
+      "accounting_date": "2026-09-22",
+      "note": "工作午餐"
+    },
+    {
+      "id": "sample-income-salary",
+      "kind": "income",
+      "amount_cents": 1500000,
+      "category": null,
+      "accounting_date": "2026-09-15",
+      "note": "月度工资"
+    },
+    {
+      "id": "sample-refund-lunch",
+      "kind": "refund",
+      "amount_cents": 1200,
+      "category": "餐饮",
+      "accounting_date": "2026-09-22",
+      "note": "部分退餐"
+    },
+    {
+      "id": "sample-budget-daily",
+      "kind": "budget",
+      "amount_cents": 300000,
+      "category": null,
+      "accounting_date": "2026-09-01",
+      "note": "九月日常预算"
+    }
+  ]
+}

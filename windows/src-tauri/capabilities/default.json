@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal capability set for Abacus main and on-demand quick-entry windows",
+  "windows": ["main", "quick-entry"],
+  "permissions": ["core:default"]
+}

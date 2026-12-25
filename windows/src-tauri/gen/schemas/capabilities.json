@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Minimal capability set for Abacus main and on-demand quick-entry windows","local":true,"windows":["main","quick-entry"],"permissions":["core:default"]}}

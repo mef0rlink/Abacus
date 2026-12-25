@@ -1,0 +1,154 @@
+/* Abacus Windows semantic design tokens (only file allowed to declare literal colors). */
+
+:root,
+:root[data-theme="system"] {
+  color-scheme: light;
+  --bg: #f4f6f8;
+  --sidebar-bg: #ebeef2;
+  --surface: #ffffff;
+  --surface-elevated: #ffffff;
+  --surface-muted: #f0f3f6;
+  --text-primary: #172026;
+  --text-secondary: #56636f;
+  --text-on-accent: #ffffff;
+  --accent: #2e6f56;
+  --accent-hover: #255a45;
+  --accent-soft: #e3f0ea;
+  --accent-border: #2e6f56;
+  --income: #1f7a55;
+  --income-soft: #e3f3ec;
+  --expense: #b64037;
+  --expense-soft: #faeae8;
+  --warning: #9a6700;
+  --warning-soft: #fff4d6;
+  --danger: #b42318;
+  --danger-soft: #feeceb;
+  --divider: #d6dde4;
+  --border-strong: #9fb0be;
+  --focus-ring: rgba(46, 111, 86, 0.35);
+  --backdrop: rgba(16, 24, 32, 0.42);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 32, 0.06);
+  --shadow-md: 0 12px 32px rgba(16, 24, 32, 0.14);
+  --chart-1: #2e6f56;
+  --chart-2: #5b8e7d;
+  --chart-3: #c98a3b;
+  --chart-4: #4d78a6;
+  --chart-5: #b65a52;
+  --chart-6: #7c6ca3;
+  --chart-muted: #cbd4dc;
+  --font-sans: "Segoe UI Variable", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+    --bg: #11161c;
+    --sidebar-bg: #151c24;
+    --surface: #1a232d;
+    --surface-elevated: #212c39;
+    --surface-muted: #24303e;
+    --text-primary: #edf2f6;
+    --text-secondary: #9fb0c0;
+    --text-on-accent: #0c1713;
+    --accent: #4fd1a5;
+    --accent-hover: #6de0b9;
+    --accent-soft: #1a3730;
+    --accent-border: #4fd1a5;
+    --income: #4fd1a5;
+    --income-soft: #16332c;
+    --expense: #f28b82;
+    --expense-soft: #3a1f21;
+    --warning: #f5b942;
+    --warning-soft: #362912;
+    --danger: #f97066;
+    --danger-soft: #3b1c1d;
+    --divider: #2c3846;
+    --border-strong: #49596b;
+    --focus-ring: rgba(79, 209, 165, 0.4);
+    --backdrop: rgba(4, 8, 12, 0.65);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.48);
+    --chart-1: #4fd1a5;
+    --chart-2: #3da583;
+    --chart-3: #e8b85a;
+    --chart-4: #6ca6e0;
+    --chart-5: #f28b82;
+    --chart-6: #b19cd9;
+    --chart-muted: #2f3c4b;
+  }
+}
+
+:root[data-theme="warm"] {
+  color-scheme: light;
+  --bg: #faf6ee;
+  --sidebar-bg: #f1eada;
+  --surface: #ffffff;
+  --surface-elevated: #fffdf8;
+  --surface-muted: #f4eee2;
+  --text-primary: #2c241b;
+  --text-secondary: #6d6152;
+  --text-on-accent: #ffffff;
+  --accent: #2e6f56;
+  --accent-hover: #245944;
+  --accent-soft: #e6f0ea;
+  --accent-border: #2e6f56;
+  --income: #276e52;
+  --income-soft: #e4f1e9;
+  --expense: #ad4135;
+  --expense-soft: #f9e8e4;
+  --warning: #925f07;
+  --warning-soft: #fcf1d4;
+  --danger: #a82a20;
+  --danger-soft: #fae5e3;
+  --divider: #e0d7c7;
+  --border-strong: #b9ab94;
+  --focus-ring: rgba(46, 111, 86, 0.32);
+  --backdrop: rgba(44, 36, 27, 0.38);
+  --shadow-sm: 0 1px 2px rgba(44, 36, 27, 0.06);
+  --shadow-md: 0 12px 30px rgba(44, 36, 27, 0.14);
+  --chart-1: #2e6f56;
+  --chart-2: #c98a3b;
+  --chart-3: #5b8e7d;
+  --chart-4: #4d78a6;
+  --chart-5: #ad4135;
+  --chart-6: #866aa0;
+  --chart-muted: #d9cfbe;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e141b;
+  --sidebar-bg: #121a23;
+  --surface: #161f2a;
+  --surface-elevated: #1d2836;
+  --surface-muted: #223040;
+  --text-primary: #eaf1f7;
+  --text-secondary: #98a9ba;
+  --text-on-accent: #091813;
+  --accent: #4fd1a5;
+  --accent-hover: #6de0b9;
+  --accent-soft: #18362e;
+  --accent-border: #4fd1a5;
+  --income: #4fd1a5;
+  --income-soft: #15312a;
+  --expense: #f28b82;
+  --expense-soft: #371e21;
+  --warning: #f5b942;
+  --warning-soft: #332710;
+  --danger: #f97066;
+  --danger-soft: #3a1a1d;
+  --divider: #263445;
+  --border-strong: #44576d;
+  --focus-ring: rgba(79, 209, 165, 0.42);
+  --backdrop: rgba(3, 6, 10, 0.72);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.56);
+  --chart-1: #4fd1a5;
+  --chart-2: #3aa382;
+  --chart-3: #f5b942;
+  --chart-4: #6ca6e0;
+  --chart-5: #f28b82;
+  --chart-6: #b19cd9;
+  --chart-muted: #2c3b4d;
+}

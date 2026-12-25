@@ -1,0 +1,39 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Build and verify Windows release
+        shell: pwsh
+        working-directory: windows
+        run: ./scripts/build-windows.ps1
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: abacus-windows-x64
+          path: |
+            windows/target/release/dist-windows/Abacus-Setup-x64.exe
+            windows/target/release/dist-windows/Abacus-Portable-x64.zip
+            windows/target/release/dist-windows/checksums.txt
+          if-no-files-found: error
