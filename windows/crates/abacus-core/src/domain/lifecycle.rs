@@ -111,6 +111,7 @@ pub struct SoftDeleteBudgetInput {
     pub operation_id: OperationId,
     pub group_id: String,
     pub budget_id: BudgetId,
+    pub evacuate_to_pool_id: Option<PoolId>,
     pub deleted_at: i64,
 }
 
@@ -120,6 +121,7 @@ pub struct RestoreTrashGroupInput {
     pub group_id: String,
     pub today: LedgerDate,
     pub replacement_selections: BTreeMap<PoolId, Vec<ReplacementSelection>>,
+    pub unlink_deleted_budgets: bool,
     pub recorded_at: i64,
 }
 
@@ -127,7 +129,37 @@ pub struct RestoreTrashGroupInput {
 pub struct PurgeTrashGroupInput {
     pub operation_id: OperationId,
     pub group_id: String,
+    pub evacuate_to_pool_id: Option<PoolId>,
     pub purged_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetDeletePreview {
+    pub budget_id: BudgetId,
+    pub budget_name: String,
+    pub remaining_balance: Money,
+    pub external_funded_remaining: Money,
+    pub active_linked_expense_count: u64,
+    pub trashed_linked_expense_group_count: u64,
+    pub requires_evacuation: bool,
+    pub savings_pool_id: PoolId,
+    pub unallocated_pool_id: PoolId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurgeTrashGroupPreview {
+    pub group_id: String,
+    pub has_budget_member: bool,
+    pub budget_id: Option<BudgetId>,
+    pub budget_name: Option<String>,
+    pub remaining_balance: Money,
+    pub external_funded_remaining: Money,
+    pub active_linked_expense_count: u64,
+    pub trashed_linked_expense_group_count: u64,
+    pub trashed_allocated_income_group_count: u64,
+    pub requires_evacuation: bool,
+    pub savings_pool_id: PoolId,
+    pub unallocated_pool_id: PoolId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +167,7 @@ pub struct ImpactPreview {
     pub bundled_refund_ids: Vec<TransactionId>,
     pub recovery_analyses: Vec<RecoveryAnalysis>,
     pub overdraft_warnings: Vec<BudgetOverdraftWarning>,
+    pub invalid_linked_budgets: Vec<(BudgetId, String)>,
     pub requires_replacement_selection: bool,
     pub is_feasible: bool,
     pub blocking_reason: Option<String>,
@@ -146,6 +179,7 @@ impl ImpactPreview {
             bundled_refund_ids: Vec::new(),
             recovery_analyses: Vec::new(),
             overdraft_warnings: Vec::new(),
+            invalid_linked_budgets: Vec::new(),
             requires_replacement_selection: false,
             is_feasible: true,
             blocking_reason: None,
@@ -157,6 +191,7 @@ impl ImpactPreview {
             bundled_refund_ids: Vec::new(),
             recovery_analyses: Vec::new(),
             overdraft_warnings: Vec::new(),
+            invalid_linked_budgets: Vec::new(),
             requires_replacement_selection: false,
             is_feasible: false,
             blocking_reason: Some(reason),
@@ -1038,6 +1073,16 @@ impl ImpactPlanner {
                     resolve_category_snapshot(category_id.as_deref(), &snapshot.categories)?
                 };
 
+                let mut old_budget_ids: Vec<String> = snapshot
+                    .expense_budget_links
+                    .iter()
+                    .filter(|l| l.expense_id == tx.id)
+                    .map(|l| l.budget_id.clone())
+                    .collect();
+                old_budget_ids.sort();
+
+                let old_set: HashSet<&str> = old_budget_ids.iter().map(String::as_str).collect();
+
                 let mut seen_new = HashSet::with_capacity(budget_ids.len());
                 let mut new_budget_ids: Vec<String> = Vec::with_capacity(budget_ids.len());
                 for bid in budget_ids {
@@ -1047,9 +1092,30 @@ impl ImpactPlanner {
                             format!("duplicate budget link '{bid}'"),
                         ));
                     }
-                    let budget = find_active_or_archived_budget(snapshot, bid)?;
-                    if is_budget_effectively_archived(budget, today)
+                    let budget =
+                        snapshot
+                            .budgets
+                            .iter()
+                            .find(|b| b.id == *bid)
+                            .ok_or_else(|| {
+                                CoreError::validation(
+                                    codes::BUDGET_NOT_FOUND,
+                                    format!("budget '{bid}' not found"),
+                                )
+                            })?;
+                    if budget.status == BudgetStatus::Deleted {
+                        // R10: Allow keeping an already-linked deleted/purged budget so users can edit notes/amount
+                        // without being blocked, while still forbidding adding new links to deleted budgets.
+                        if !old_set.contains(bid.as_str()) {
+                            return Err(CoreError::validation(
+                                codes::BUDGET_DELETED,
+                                format!("budget '{bid}' is deleted"),
+                            ));
+                        }
+                    } else if is_budget_effectively_archived(budget, today)
                         && !budget.range.contains(timestamps.accounting_date)
+                        && !(old_set.contains(bid.as_str())
+                            && timestamps.accounting_date == tx.accounting_date)
                     {
                         return Err(CoreError::validation(
                             codes::BUDGET_ARCHIVED_OUT_OF_RANGE,
@@ -1063,22 +1129,17 @@ impl ImpactPlanner {
                 }
                 new_budget_ids.sort();
 
-                let mut old_budget_ids: Vec<String> = snapshot
-                    .expense_budget_links
-                    .iter()
-                    .filter(|l| l.expense_id == tx.id)
-                    .map(|l| l.budget_id.clone())
-                    .collect();
-                old_budget_ids.sort();
-
-                let old_set: HashSet<&str> = old_budget_ids.iter().map(String::as_str).collect();
                 let new_set: HashSet<&str> = new_budget_ids.iter().map(String::as_str).collect();
 
                 plan.transactions_to_update.push(Transaction {
                     id: tx.id.clone(),
                     kind: TransactionKind::Expense,
                     amount: *amount,
-                    occurred_at: timestamps.occurred_at,
+                    occurred_at: if timestamps.accounting_date == tx.accounting_date {
+                        tx.occurred_at
+                    } else {
+                        timestamps.occurred_at
+                    },
                     accounting_date: timestamps.accounting_date,
                     recorded_at: tx.recorded_at,
                     category_id: cat_id,
@@ -1295,12 +1356,35 @@ impl ImpactPlanner {
                             )
                         })?;
                     if let Some(bid) = pool.budget_id.as_deref() {
-                        let budget = find_active_or_archived_budget(snapshot, bid)?;
-                        let old_had_pool = snapshot
+                        let budget =
+                            snapshot
+                                .budgets
+                                .iter()
+                                .find(|b| b.id == bid)
+                                .ok_or_else(|| {
+                                    CoreError::validation(
+                                        codes::BUDGET_NOT_FOUND,
+                                        format!("budget '{bid}' not found"),
+                                    )
+                                })?;
+                        let old_amt_for_pool = snapshot
                             .income_allocations
                             .iter()
-                            .any(|a| a.income_id == tx.id && a.target_pool_id == pool.id);
-                        if !old_had_pool && is_budget_effectively_archived(budget, today) {
+                            .filter(|a| a.income_id == tx.id && a.target_pool_id == pool.id)
+                            .try_fold(Money::ZERO, |acc, a| acc.checked_add(a.amount))?;
+                        let old_had_pool = old_amt_for_pool.is_positive();
+                        if budget.status == BudgetStatus::Deleted {
+                            let new_total_for_pool = allocations
+                                .iter()
+                                .filter(|a| a.target_pool_id == pool.id)
+                                .try_fold(Money::ZERO, |acc, a| acc.checked_add(a.amount))?;
+                            if !old_had_pool || new_total_for_pool > old_amt_for_pool {
+                                return Err(CoreError::validation(
+                                    codes::BUDGET_DELETED,
+                                    format!("budget '{bid}' is deleted"),
+                                ));
+                            }
+                        } else if !old_had_pool && is_budget_effectively_archived(budget, today) {
                             return Err(CoreError::validation(
                                 codes::BUDGET_ARCHIVED,
                                 format!("cannot allocate income to archived budget '{bid}'"),
@@ -1333,7 +1417,11 @@ impl ImpactPlanner {
                     id: tx.id.clone(),
                     kind: TransactionKind::Income,
                     amount: *amount,
-                    occurred_at: timestamps.occurred_at,
+                    occurred_at: if timestamps.accounting_date == tx.accounting_date {
+                        tx.occurred_at
+                    } else {
+                        timestamps.occurred_at
+                    },
                     accounting_date: timestamps.accounting_date,
                     recorded_at: tx.recorded_at,
                     category_id: cat_id,
@@ -1490,7 +1578,11 @@ impl ImpactPlanner {
                     id: tx.id.clone(),
                     kind: TransactionKind::Refund,
                     amount: *amount,
-                    occurred_at: timestamps.occurred_at,
+                    occurred_at: if timestamps.accounting_date == tx.accounting_date {
+                        tx.occurred_at
+                    } else {
+                        timestamps.occurred_at
+                    },
                     accounting_date: timestamps.accounting_date,
                     recorded_at: tx.recorded_at,
                     category_id: tx.category_id.clone(),
@@ -1936,6 +2028,87 @@ impl ImpactPlanner {
         Ok(plan)
     }
 
+    pub fn preview_soft_delete_budget(
+        snapshot: &LedgerSnapshot,
+        budget_id: &str,
+    ) -> Result<BudgetDeletePreview, CoreError> {
+        let budget = find_active_or_archived_budget(snapshot, budget_id)?;
+        let (remaining_balance, external_funded_remaining) =
+            inspect_budget_pool_funds(snapshot, budget)?;
+        let (active_linked_expense_count, trashed_linked_expense_group_count, _) =
+            count_budget_dependencies(snapshot, budget);
+        Ok(BudgetDeletePreview {
+            budget_id: budget.id.clone(),
+            budget_name: budget.name.clone(),
+            remaining_balance,
+            external_funded_remaining,
+            active_linked_expense_count,
+            trashed_linked_expense_group_count,
+            requires_evacuation: remaining_balance.is_positive(),
+            savings_pool_id: snapshot.savings_pool_id.clone(),
+            unallocated_pool_id: snapshot.unallocated_pool_id.clone(),
+        })
+    }
+
+    pub fn preview_purge_trash_group(
+        snapshot: &LedgerSnapshot,
+        group_id: &str,
+    ) -> Result<PurgeTrashGroupPreview, CoreError> {
+        let group = snapshot
+            .trash_groups
+            .iter()
+            .find(|g| g.group_id == group_id)
+            .ok_or_else(|| {
+                CoreError::validation(
+                    codes::TRASH_GROUP_NOT_FOUND,
+                    format!("trash group '{group_id}' not found"),
+                )
+            })?;
+        let budget_member = group
+            .members
+            .iter()
+            .find(|m| m.kind == TrashMemberKind::Budget)
+            .and_then(|m| snapshot.budgets.iter().find(|b| b.id == m.id));
+        if let Some(budget) = budget_member {
+            let (remaining_balance, external_funded_remaining) =
+                inspect_budget_pool_funds(snapshot, budget)?;
+            let (
+                active_linked_expense_count,
+                trashed_linked_expense_group_count,
+                trashed_allocated_income_group_count,
+            ) = count_budget_dependencies(snapshot, budget);
+            Ok(PurgeTrashGroupPreview {
+                group_id: group.group_id.clone(),
+                has_budget_member: true,
+                budget_id: Some(budget.id.clone()),
+                budget_name: Some(budget.name.clone()),
+                remaining_balance,
+                external_funded_remaining,
+                active_linked_expense_count,
+                trashed_linked_expense_group_count,
+                trashed_allocated_income_group_count,
+                requires_evacuation: remaining_balance.is_positive(),
+                savings_pool_id: snapshot.savings_pool_id.clone(),
+                unallocated_pool_id: snapshot.unallocated_pool_id.clone(),
+            })
+        } else {
+            Ok(PurgeTrashGroupPreview {
+                group_id: group.group_id.clone(),
+                has_budget_member: false,
+                budget_id: None,
+                budget_name: None,
+                remaining_balance: Money::ZERO,
+                external_funded_remaining: Money::ZERO,
+                active_linked_expense_count: 0,
+                trashed_linked_expense_group_count: 0,
+                trashed_allocated_income_group_count: 0,
+                requires_evacuation: false,
+                savings_pool_id: snapshot.savings_pool_id.clone(),
+                unallocated_pool_id: snapshot.unallocated_pool_id.clone(),
+            })
+        }
+    }
+
     pub fn plan_soft_delete_budget(
         snapshot: &LedgerSnapshot,
         input: &SoftDeleteBudgetInput,
@@ -1949,6 +2122,36 @@ impl ImpactPlanner {
             })?;
         let fingerprint = fingerprint_soft_delete_budget(input);
         let mut plan = ChangePlan::empty(&input.operation_id, snapshot.revision, fingerprint);
+
+        let empty_plan = ChangePlan::empty("", snapshot.revision, "");
+        let pool_balance = effective_pool_balance(snapshot, &empty_plan, &budget.pool_id)?;
+        if let Some(ref target_pool_id) = input.evacuate_to_pool_id {
+            validate_evacuation_target(snapshot, target_pool_id)?;
+        }
+        if pool_balance.is_positive() {
+            let Some(ref target_pool_id) = input.evacuate_to_pool_id else {
+                return Err(CoreError::validation(
+                    codes::BUDGET_HAS_POSITIVE_BALANCE,
+                    format!(
+                        "预算「{}」仍有剩余正余额 {}，请先显式迁出至未分配或储蓄资金池后再删除",
+                        budget.name, pool_balance
+                    ),
+                ));
+            };
+            let mut next_lot_order = snapshot.next_lot_order();
+            let mut seq: usize = 1;
+            plan_evacuate_budget_pool(
+                snapshot,
+                &mut plan,
+                budget,
+                target_pool_id,
+                &input.operation_id,
+                input.deleted_at,
+                &mut next_lot_order,
+                &mut seq,
+            )?;
+        }
+
         let mut del_budget = budget.clone();
         del_budget.status = BudgetStatus::Deleted;
         plan.budgets_to_upsert.push(del_budget);
@@ -2037,7 +2240,27 @@ impl ImpactPlanner {
                 .map(|l| l.budget_id.as_str())
                 .collect();
             for bid in linked_bids {
-                let budget = find_active_or_archived_budget(snapshot, bid)?;
+                let budget = snapshot
+                    .budgets
+                    .iter()
+                    .find(|b| b.id == bid)
+                    .ok_or_else(|| {
+                        CoreError::validation(
+                            codes::BUDGET_NOT_FOUND,
+                            format!("budget '{bid}' not found"),
+                        )
+                    })?;
+                if budget.status == BudgetStatus::Deleted {
+                    if input.unlink_deleted_budgets {
+                        plan.expense_budget_links_to_delete
+                            .push((exp.id.clone(), bid.to_owned()));
+                        continue;
+                    }
+                    return Err(CoreError::validation(
+                        codes::BUDGET_DELETED,
+                        format!("budget '{bid}' is deleted"),
+                    ));
+                }
                 let bal_before = effective_pool_balance(snapshot, &plan, &budget.pool_id)?;
                 let bal_after_tx = bal_before.checked_sub(net_debit)?;
                 if net_debit.is_positive() {
@@ -2114,30 +2337,22 @@ impl ImpactPlanner {
                 seq += 1;
             }
         } else {
+            let mut extra_refunded_by_expense: BTreeMap<&str, Money> = BTreeMap::new();
             for tx in tx_members {
                 match tx.kind {
                     TransactionKind::Refund => {
-                        let orig_id = tx.original_expense_id.as_deref().ok_or_else(|| {
-                            CoreError::invariant(
-                                codes::INVARIANT_VIOLATION,
-                                "refund missing original_expense_id",
-                            )
-                        })?;
-                        let orig = snapshot
-                            .transactions
-                            .iter()
-                            .find(|t| t.id == orig_id && t.deleted_at.is_none())
-                            .ok_or_else(|| {
-                                CoreError::validation(
-                                    codes::TRANSACTION_DELETED,
-                                    format!(
-                                        "cannot restore refund '{}': original expense '{orig_id}' is deleted or missing",
-                                        tx.id
-                                    ),
-                                )
-                            })?;
-                        let already = refunded_total_for_expense(orig_id, &snapshot.transactions)?;
-                        validate_refund_amount(orig.amount, already, tx.amount)?;
+                        let orig = validate_standalone_refund_restore(
+                            snapshot,
+                            tx,
+                            tx.original_expense_id
+                                .as_deref()
+                                .and_then(|id| extra_refunded_by_expense.get(id).copied())
+                                .unwrap_or(Money::ZERO),
+                        )?;
+                        let entry = extra_refunded_by_expense
+                            .entry(orig.id.as_str())
+                            .or_insert(Money::ZERO);
+                        *entry = entry.checked_add(tx.amount)?;
 
                         let mut restored = tx.clone();
                         restored.deleted_at = None;
@@ -2150,7 +2365,17 @@ impl ImpactPlanner {
                             .map(|l| l.budget_id.as_str())
                             .collect();
                         for bid in linked_bids {
-                            let budget = find_active_or_archived_budget(snapshot, bid)?;
+                            let budget =
+                                snapshot
+                                    .budgets
+                                    .iter()
+                                    .find(|b| b.id == bid)
+                                    .ok_or_else(|| {
+                                        CoreError::validation(
+                                            codes::BUDGET_NOT_FOUND,
+                                            format!("budget '{bid}' not found"),
+                                        )
+                                    })?;
                             plan.postings_to_add.push(Posting {
                                 id: format!("{}:post:{seq}", input.operation_id),
                                 operation_id: input.operation_id.clone(),
@@ -2189,16 +2414,71 @@ impl ImpactPlanner {
                         restored.deleted_at = None;
                         plan.transactions_to_update.push(restored);
 
-                        let mut by_pool: BTreeMap<PoolId, Money> = BTreeMap::new();
-                        for alloc in snapshot
+                        let orig_allocs: Vec<_> = snapshot
                             .income_allocations
                             .iter()
                             .filter(|a| a.income_id == tx.id)
-                        {
-                            let entry = by_pool
-                                .entry(alloc.target_pool_id.clone())
-                                .or_insert(Money::ZERO);
+                            .cloned()
+                            .collect();
+                        let mut redirect_any = false;
+                        let mut by_pool: BTreeMap<PoolId, Money> = BTreeMap::new();
+                        let mut redirected_allocs: Vec<IncomeAllocation> =
+                            Vec::with_capacity(orig_allocs.len());
+                        for alloc in orig_allocs {
+                            let pool = snapshot
+                                .pools
+                                .iter()
+                                .find(|p| p.id == alloc.target_pool_id)
+                                .ok_or_else(|| {
+                                    CoreError::validation(
+                                        codes::POOL_NOT_FOUND,
+                                        format!("pool '{}' not found", alloc.target_pool_id),
+                                    )
+                                })?;
+                            let mut target_pool_id = alloc.target_pool_id.clone();
+                            if let Some(bid) = pool.budget_id.as_deref() {
+                                let budget =
+                                    snapshot.budgets.iter().find(|b| b.id == bid).ok_or_else(
+                                        || {
+                                            CoreError::validation(
+                                                codes::BUDGET_NOT_FOUND,
+                                                format!("budget '{bid}' not found"),
+                                            )
+                                        },
+                                    )?;
+                                if budget.status == BudgetStatus::Deleted {
+                                    if input.unlink_deleted_budgets {
+                                        target_pool_id = snapshot.unallocated_pool_id.clone();
+                                        redirect_any = true;
+                                    } else {
+                                        return Err(CoreError::validation(
+                                            codes::BUDGET_DELETED,
+                                            format!("budget '{bid}' is deleted"),
+                                        ));
+                                    }
+                                }
+                            }
+                            let entry =
+                                by_pool.entry(target_pool_id.clone()).or_insert(Money::ZERO);
                             *entry = entry.checked_add(alloc.amount)?;
+                            redirected_allocs.push(IncomeAllocation {
+                                id: alloc.id,
+                                income_id: alloc.income_id,
+                                target_pool_id,
+                                amount: alloc.amount,
+                            });
+                        }
+                        if redirect_any {
+                            plan.income_allocations_to_delete_by_income
+                                .push(tx.id.clone());
+                            for (idx, a) in (1usize..).zip(redirected_allocs) {
+                                plan.income_allocations_to_add.push(IncomeAllocation {
+                                    id: format!("{}:alloc:{idx}", input.operation_id),
+                                    income_id: a.income_id,
+                                    target_pool_id: a.target_pool_id,
+                                    amount: a.amount,
+                                });
+                            }
                         }
                         for (pool_id, amt) in by_pool {
                             let pool = snapshot.pools.iter().find(|p| p.id == pool_id).ok_or_else(
@@ -2209,9 +2489,6 @@ impl ImpactPlanner {
                                     )
                                 },
                             )?;
-                            if let Some(bid) = pool.budget_id.as_deref() {
-                                let _ = find_active_or_archived_budget(snapshot, bid)?;
-                            }
                             plan.postings_to_add.push(Posting {
                                 id: format!("{}:post:{seq}", input.operation_id),
                                 operation_id: input.operation_id.clone(),
@@ -2280,6 +2557,12 @@ impl ImpactPlanner {
         let mut plan = ChangePlan::empty(&input.operation_id, snapshot.revision, fingerprint);
         plan.trash_groups_to_delete.push(group.group_id.clone());
 
+        if let Some(ref target_pool_id) = input.evacuate_to_pool_id {
+            validate_evacuation_target(snapshot, target_pool_id)?;
+        }
+        let mut next_lot_order = snapshot.next_lot_order();
+        let mut seq: usize = 1;
+
         for member in &group.members {
             match member.kind {
                 TrashMemberKind::Transaction => {
@@ -2293,6 +2576,29 @@ impl ImpactPlanner {
                 }
                 TrashMemberKind::Budget => {
                     if let Some(budget) = snapshot.budgets.iter().find(|b| b.id == member.id) {
+                        let pool_balance =
+                            effective_pool_balance(snapshot, &plan, &budget.pool_id)?;
+                        if pool_balance.is_positive() {
+                            let Some(ref target_pool_id) = input.evacuate_to_pool_id else {
+                                return Err(CoreError::validation(
+                                    codes::BUDGET_HAS_POSITIVE_BALANCE,
+                                    format!(
+                                        "预算「{}」仍有剩余正余额 {}，请先显式迁出至未分配或储蓄资金池后再永久清理",
+                                        budget.name, pool_balance
+                                    ),
+                                ));
+                            };
+                            plan_evacuate_budget_pool(
+                                snapshot,
+                                &mut plan,
+                                budget,
+                                target_pool_id,
+                                &input.operation_id,
+                                input.purged_at,
+                                &mut next_lot_order,
+                                &mut seq,
+                            )?;
+                        }
                         let mut scrubbed = budget.clone();
                         scrubbed.name = PURGED_BUDGET_PLACEHOLDER.to_owned();
                         plan.budgets_to_upsert.push(scrubbed);
@@ -2377,9 +2683,28 @@ impl ImpactPlanner {
                     }
                 }
                 for bid in &new_set {
-                    let budget = find_active_or_archived_budget(snapshot, bid)?;
-                    if is_budget_effectively_archived(budget, today)
+                    let budget =
+                        snapshot
+                            .budgets
+                            .iter()
+                            .find(|b| b.id == *bid)
+                            .ok_or_else(|| {
+                                CoreError::validation(
+                                    codes::BUDGET_NOT_FOUND,
+                                    format!("budget '{bid}' not found"),
+                                )
+                            })?;
+                    if budget.status == BudgetStatus::Deleted {
+                        if !old_set.contains(bid) {
+                            return Ok(ImpactPreview::blocked(format!(
+                                "关联预算「{}」已删除，不能新增关联",
+                                budget.name
+                            )));
+                        }
+                    } else if is_budget_effectively_archived(budget, today)
                         && !budget.range.contains(timestamps.accounting_date)
+                        && !(old_set.contains(bid)
+                            && timestamps.accounting_date == tx.accounting_date)
                     {
                         return Ok(ImpactPreview::blocked(format!(
                             "已归档预算「{}」不包含日期 {}",
@@ -2444,12 +2769,35 @@ impl ImpactPlanner {
                             )
                         })?;
                     if let Some(bid) = pool.budget_id.as_deref() {
-                        let budget = find_active_or_archived_budget(snapshot, bid)?;
-                        let old_had_pool = snapshot
+                        let budget =
+                            snapshot
+                                .budgets
+                                .iter()
+                                .find(|b| b.id == bid)
+                                .ok_or_else(|| {
+                                    CoreError::validation(
+                                        codes::BUDGET_NOT_FOUND,
+                                        format!("budget '{bid}' not found"),
+                                    )
+                                })?;
+                        let old_amt_for_pool = snapshot
                             .income_allocations
                             .iter()
-                            .any(|old| old.income_id == tx.id && old.target_pool_id == pool.id);
-                        if !old_had_pool && is_budget_effectively_archived(budget, today) {
+                            .filter(|old| old.income_id == tx.id && old.target_pool_id == pool.id)
+                            .try_fold(Money::ZERO, |acc, old| acc.checked_add(old.amount))?;
+                        let old_had_pool = old_amt_for_pool.is_positive();
+                        if budget.status == BudgetStatus::Deleted {
+                            let new_total_for_pool = allocations
+                                .iter()
+                                .filter(|x| x.target_pool_id == pool.id)
+                                .try_fold(Money::ZERO, |acc, x| acc.checked_add(x.amount))?;
+                            if !old_had_pool || new_total_for_pool > old_amt_for_pool {
+                                return Ok(ImpactPreview::blocked(format!(
+                                    "不能向已删除预算「{}」新增或增加分配收入",
+                                    budget.name
+                                )));
+                            }
+                        } else if !old_had_pool && is_budget_effectively_archived(budget, today) {
                             return Ok(ImpactPreview::blocked(format!(
                                 "不能向已归档预算「{}」分配收入",
                                 budget.name
@@ -2707,32 +3055,55 @@ impl ImpactPlanner {
                     return Ok(ImpactPreview::blocked("关联预算不存在".to_owned()));
                 };
                 if budget.status == BudgetStatus::Deleted {
-                    return Ok(ImpactPreview::blocked(format!(
-                        "关联预算「{}」已删除，请先恢复该预算",
-                        budget.name
-                    )));
+                    preview
+                        .invalid_linked_budgets
+                        .push((budget.id.clone(), budget.name.clone()));
+                    continue;
                 }
                 if net_debit.is_positive() {
                     preview_budget_debit_impact(snapshot, budget, net_debit, &mut preview)?;
                 }
             }
         } else {
+            let mut extra_refunded_by_expense: BTreeMap<&str, Money> = BTreeMap::new();
             for tx in tx_members {
                 if tx.kind == TransactionKind::Refund {
-                    let orig_id = tx.original_expense_id.as_deref().ok_or_else(|| {
-                        CoreError::invariant(
-                            codes::INVARIANT_VIOLATION,
-                            "refund missing original_expense_id",
-                        )
-                    })?;
-                    if !snapshot
-                        .transactions
-                        .iter()
-                        .any(|t| t.id == orig_id && t.deleted_at.is_none())
-                    {
-                        return Ok(ImpactPreview::blocked(
-                            "原支出仍在回收站中，请先恢复原支出".to_owned(),
-                        ));
+                    let extra = tx
+                        .original_expense_id
+                        .as_deref()
+                        .and_then(|id| extra_refunded_by_expense.get(id).copied())
+                        .unwrap_or(Money::ZERO);
+                    match validate_standalone_refund_restore(snapshot, tx, extra) {
+                        Ok(orig) => {
+                            let entry = extra_refunded_by_expense
+                                .entry(orig.id.as_str())
+                                .or_insert(Money::ZERO);
+                            *entry = entry.checked_add(tx.amount)?;
+                        }
+                        Err(err) if err.code() == codes::TRANSACTION_DELETED => {
+                            return Ok(ImpactPreview::blocked(
+                                "原支出仍在回收站中，请先恢复原支出".to_owned(),
+                            ));
+                        }
+                        Err(err) if err.code() == codes::INVALID_DATE => {
+                            let orig_date = tx
+                                .original_expense_id
+                                .as_deref()
+                                .and_then(|id| snapshot.transactions.iter().find(|t| t.id == id))
+                                .map(|t| t.accounting_date.to_iso_string())
+                                .unwrap_or_default();
+                            return Ok(ImpactPreview::blocked(format!(
+                                "退款日期 {} 早于原支出当前日期 {}，请先调整原支出日期后再恢复",
+                                tx.accounting_date, orig_date
+                            )));
+                        }
+                        Err(err) if err.code() == codes::REFUND_EXCEEDS_EXPENSE => {
+                            return Ok(ImpactPreview::blocked(
+                                "恢复该退款将导致累计退款超过原支出金额，请先调整已有退款或原支出金额"
+                                    .to_owned(),
+                            ));
+                        }
+                        Err(err) => return Err(err),
                     }
                 }
                 if tx.kind == TransactionKind::Income {
@@ -2753,11 +3124,15 @@ impl ImpactPlanner {
                             })?;
                         if let Some(bid) = pool.budget_id.as_deref() {
                             if let Some(b) = snapshot.budgets.iter().find(|b| b.id == bid) {
-                                if b.status == BudgetStatus::Deleted {
-                                    return Ok(ImpactPreview::blocked(format!(
-                                        "目标预算「{}」已删除，请先恢复该预算",
-                                        b.name
-                                    )));
+                                if b.status == BudgetStatus::Deleted
+                                    && !preview
+                                        .invalid_linked_budgets
+                                        .iter()
+                                        .any(|(id, _)| id == &b.id)
+                                {
+                                    preview
+                                        .invalid_linked_budgets
+                                        .push((b.id.clone(), b.name.clone()));
                                 }
                             }
                         }
@@ -2767,6 +3142,45 @@ impl ImpactPlanner {
         }
         Ok(preview)
     }
+}
+
+fn validate_standalone_refund_restore<'a>(
+    snapshot: &'a LedgerSnapshot,
+    refund: &Transaction,
+    extra_refunded: Money,
+) -> Result<&'a Transaction, CoreError> {
+    let orig_id = refund.original_expense_id.as_deref().ok_or_else(|| {
+        CoreError::invariant(
+            codes::INVARIANT_VIOLATION,
+            "refund missing original_expense_id",
+        )
+    })?;
+    let orig = snapshot
+        .transactions
+        .iter()
+        .find(|t| t.id == orig_id && t.deleted_at.is_none())
+        .ok_or_else(|| {
+            CoreError::validation(
+                codes::TRANSACTION_DELETED,
+                format!(
+                    "cannot restore refund '{}': original expense '{orig_id}' is deleted or missing",
+                    refund.id
+                ),
+            )
+        })?;
+    if refund.accounting_date < orig.accounting_date {
+        return Err(CoreError::validation(
+            codes::INVALID_DATE,
+            format!(
+                "退款日期 {} 早于原支出当前日期 {}，请先调整原支出日期后再恢复",
+                refund.accounting_date, orig.accounting_date
+            ),
+        ));
+    }
+    let already =
+        refunded_total_for_expense(orig_id, &snapshot.transactions)?.checked_add(extra_refunded)?;
+    validate_refund_amount(orig.amount, already, refund.amount)?;
+    Ok(orig)
 }
 
 fn find_active_or_archived_budget<'a>(
@@ -2792,7 +3206,157 @@ fn find_active_or_archived_budget<'a>(
     Ok(budget)
 }
 
-fn collect_expense_debit_ops<'a>(
+fn validate_evacuation_target(
+    snapshot: &LedgerSnapshot,
+    target_pool_id: &str,
+) -> Result<(), CoreError> {
+    if target_pool_id != snapshot.unallocated_pool_id && target_pool_id != snapshot.savings_pool_id
+    {
+        return Err(CoreError::validation(
+            codes::POOL_NOT_FOUND,
+            format!(
+                "evacuation target pool '{target_pool_id}' must be unallocated or savings pool"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn inspect_budget_pool_funds(
+    snapshot: &LedgerSnapshot,
+    budget: &Budget,
+) -> Result<(Money, Money), CoreError> {
+    let empty_plan = ChangePlan::empty("", snapshot.revision, "");
+    let bal = effective_pool_balance(snapshot, &empty_plan, &budget.pool_id)?;
+    if !bal.is_positive() {
+        return Ok((Money::ZERO, Money::ZERO));
+    }
+    let available = effective_available_lots_for_pool(snapshot, &empty_plan, &budget.pool_id)?;
+    let mut external = Money::ZERO;
+    for (lot_id, rem) in available {
+        if !rem.is_positive() {
+            continue;
+        }
+        if let Some(lot) = snapshot.fund_lots.iter().find(|l| l.id == lot_id) {
+            let is_external = lot.parent_lot_id.is_some()
+                || snapshot.postings.iter().any(|p| {
+                    p.operation_id == lot.origin_operation_id
+                        && p.pool_id == budget.pool_id
+                        && p.delta.is_positive()
+                        && p.transaction_id.is_some()
+                });
+            if is_external {
+                external = external.checked_add(rem)?;
+            }
+        }
+    }
+    Ok((bal, external))
+}
+
+fn count_budget_dependencies(snapshot: &LedgerSnapshot, budget: &Budget) -> (u64, u64, u64) {
+    let deleted_tx_ids: HashSet<&str> = snapshot
+        .transactions
+        .iter()
+        .filter(|t| t.deleted_at.is_some())
+        .map(|t| t.id.as_str())
+        .collect();
+    let linked_exp_ids: HashSet<&str> = snapshot
+        .expense_budget_links
+        .iter()
+        .filter(|l| l.budget_id == budget.id)
+        .map(|l| l.expense_id.as_str())
+        .collect();
+    let active_expenses = linked_exp_ids
+        .iter()
+        .filter(|eid| !deleted_tx_ids.contains(**eid))
+        .count() as u64;
+    let allocated_income_ids: HashSet<&str> = snapshot
+        .income_allocations
+        .iter()
+        .filter(|a| a.target_pool_id == budget.pool_id)
+        .map(|a| a.income_id.as_str())
+        .collect();
+
+    let mut trashed_expense_groups: u64 = 0;
+    let mut trashed_income_groups: u64 = 0;
+    for group in &snapshot.trash_groups {
+        if group.members.iter().any(|m| {
+            m.kind == TrashMemberKind::Transaction && linked_exp_ids.contains(m.id.as_str())
+        }) {
+            trashed_expense_groups = trashed_expense_groups.saturating_add(1);
+        }
+        if group.members.iter().any(|m| {
+            m.kind == TrashMemberKind::Transaction && allocated_income_ids.contains(m.id.as_str())
+        }) {
+            trashed_income_groups = trashed_income_groups.saturating_add(1);
+        }
+    }
+    (
+        active_expenses,
+        trashed_expense_groups,
+        trashed_income_groups,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_evacuate_budget_pool(
+    snapshot: &LedgerSnapshot,
+    plan: &mut ChangePlan,
+    budget: &Budget,
+    target_pool_id: &str,
+    operation_id: &str,
+    recorded_at: i64,
+    next_lot_order: &mut i64,
+    seq: &mut usize,
+) -> Result<(), CoreError> {
+    let available = effective_available_lots_for_pool(snapshot, plan, &budget.pool_id)?;
+    let total = available
+        .iter()
+        .try_fold(Money::ZERO, |acc, (_, rem)| acc.checked_add(*rem))?;
+    if !total.is_positive() {
+        return Ok(());
+    }
+    plan.postings_to_add.push(Posting {
+        id: format!("{operation_id}:post:{seq}:evac-out"),
+        operation_id: operation_id.to_owned(),
+        pool_id: budget.pool_id.clone(),
+        delta: total.checked_neg()?,
+        transaction_id: None,
+        created_at: recorded_at,
+    });
+    plan.postings_to_add.push(Posting {
+        id: format!("{operation_id}:post:{seq}:evac-in"),
+        operation_id: operation_id.to_owned(),
+        pool_id: target_pool_id.to_owned(),
+        delta: total,
+        transaction_id: None,
+        created_at: recorded_at,
+    });
+    let mut rem = total;
+    for (lot_id, lot_rem) in available {
+        if !rem.is_positive() {
+            break;
+        }
+        let take = if rem <= lot_rem { rem } else { lot_rem };
+        transfer_lot_leg(
+            snapshot,
+            plan,
+            &lot_id,
+            &budget.pool_id,
+            target_pool_id,
+            take,
+            operation_id,
+            recorded_at,
+            next_lot_order,
+            seq,
+        )?;
+        rem = rem.checked_sub(take)?;
+        *seq += 1;
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_expense_debit_ops<'a>(
     snapshot: &'a LedgerSnapshot,
     expense_id: &str,
     pool_id: &str,
@@ -3481,6 +4045,7 @@ pub(crate) fn fingerprint_soft_delete_budget(input: &SoftDeleteBudgetInput) -> S
     let mut buf = String::new();
     fp_push(&mut buf, "soft_delete_budget");
     fp_push(&mut buf, &input.budget_id);
+    fp_push_opt(&mut buf, input.evacuate_to_pool_id.as_deref());
     buf
 }
 
@@ -3488,6 +4053,14 @@ pub(crate) fn fingerprint_restore_trash_group(input: &RestoreTrashGroupInput) ->
     let mut buf = String::new();
     fp_push(&mut buf, "restore_trash_group");
     fp_push(&mut buf, &input.group_id);
+    fp_push(
+        &mut buf,
+        if input.unlink_deleted_budgets {
+            "1"
+        } else {
+            "0"
+        },
+    );
     fp_push_repl_map(&mut buf, &input.replacement_selections);
     buf
 }
@@ -3496,5 +4069,6 @@ pub(crate) fn fingerprint_purge_trash_group(input: &PurgeTrashGroupInput) -> Str
     let mut buf = String::new();
     fp_push(&mut buf, "purge_trash_group");
     fp_push(&mut buf, &input.group_id);
+    fp_push_opt(&mut buf, input.evacuate_to_pool_id.as_deref());
     buf
 }

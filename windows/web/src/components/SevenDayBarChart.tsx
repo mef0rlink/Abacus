@@ -1,5 +1,5 @@
 import type { DailyExpensePointDto } from "../ipc/types";
-import { formatYuan } from "../utils/format";
+import { formatYuan, maxCents } from "../utils/format";
 
 interface SevenDayBarChartProps {
   points: DailyExpensePointDto[];
@@ -16,10 +16,10 @@ const LEFT_PAD = 28;
 
 export function SevenDayBarChart({ points }: SevenDayBarChartProps) {
   const maxValue = points.reduce(
-    (max, p) => (p.net_expense_cents > max ? p.net_expense_cents : max),
-    0,
+    (max, p) => maxCents(max, p.net_expense_cents),
+    0n,
   );
-  const scaleMax = maxValue > 0 ? maxValue : 1;
+  const scaleMax = maxValue > 0n ? maxValue : 1n;
 
   return (
     <svg
@@ -36,16 +36,16 @@ export function SevenDayBarChart({ points }: SevenDayBarChartProps) {
         class="chart-axis"
       />
       {points.map((point, index) => {
-        const clampedNet = point.net_expense_cents > 0 ? point.net_expense_cents : 0;
+        const clampedNet = maxCents(point.net_expense_cents, 0n);
         const barHeight =
-          clampedNet > 0
-            ? Math.max(6, Math.trunc((clampedNet * BAR_MAX_HEIGHT) / scaleMax))
+          clampedNet > 0n
+            ? Math.max(6, Number((clampedNet * BigInt(BAR_MAX_HEIGHT)) / scaleMax))
             : 3;
         const slotX = LEFT_PAD + index * SLOT_WIDTH;
         const barX = slotX + Math.trunc((SLOT_WIDTH - BAR_WIDTH) / 2);
         const barY = BAR_BOTTOM - barHeight;
         const centerX = slotX + Math.trunc(SLOT_WIDTH / 2);
-        const hasSpend = clampedNet > 0;
+        const hasSpend = clampedNet > 0n;
         return (
           <g key={point.date}>
             <title>

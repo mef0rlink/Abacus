@@ -2,13 +2,54 @@ import { useEffect, useState } from "preact/hooks";
 
 import { QuickEntryModal } from "./components/QuickEntryModal";
 import { BrandLogo } from "./components/SvgIcons";
-import { formatIpcError, ipc, listenSessionLocked, listenThemeChanged } from "./ipc/client";
+import {
+  formatIpcError,
+  ipc,
+  listenLedgerChanged,
+  listenSessionLocked,
+  listenThemeChanged,
+} from "./ipc/client";
 import type { BootstrapState, UnlockMethod } from "./ipc/types";
 import { LockPage } from "./pages/LockPage";
 import { applyThemeToDocument } from "./state/store";
 
 export function isQuickEntryWindowUrl(search: string): boolean {
   return new URLSearchParams(search).get("window") === "quick-entry";
+}
+
+/**
+ * R03/R04: Synchronously transitions the standalone quick-entry window to locked state so
+ * QuickEntryModal unmounts and clears any amount/note draft immediately on lock broadcast.
+ */
+export function applySessionLockedToBootstrap(prev: BootstrapState | null): BootstrapState | null {
+  if (!prev) return null;
+  return {
+    ...prev,
+    unlocked: false,
+    today: null,
+  };
+}
+
+/**
+ * R03: Merges a read-only bootstrap refresh after a lock broadcast without ever re-unlocking.
+ */
+export function mergeLockedBootstrapSnapshot(
+  prev: BootstrapState | null,
+  next: BootstrapState,
+): BootstrapState {
+  if (!next.unlocked) return next;
+  return {
+    ...(prev ?? next),
+    initialized: next.initialized,
+    recovery_needed: next.recovery_needed,
+    recovery_message: next.recovery_message,
+    theme: next.theme,
+    unlock_flow: next.unlock_flow,
+    biometric_available: next.biometric_available,
+    auto_lock_minutes: next.auto_lock_minutes,
+    unlocked: false,
+    today: null,
+  };
 }
 
 /**
@@ -20,12 +61,13 @@ export function QuickEntryWindowApp() {
   const [boot, setBoot] = useState<BootstrapState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ledgerSyncTick, setLedgerSyncTick] = useState(0);
 
-  async function refreshBootstrap(): Promise<void> {
+  async function refreshBootstrap(keepLocked = false): Promise<void> {
     try {
       const next = await ipc.bootstrap();
       applyThemeToDocument(next.theme);
-      setBoot(next);
+      setBoot((prev) => (keepLocked ? mergeLockedBootstrapSnapshot(prev, next) : next));
       setError(null);
     } catch (err) {
       setError(formatIpcError(err));
@@ -33,22 +75,39 @@ export function QuickEntryWindowApp() {
   }
 
   useEffect(() => {
-    void refreshBootstrap();
+    if (boot === null) return;
+    void ipc.setContentProtected(!boot.unlocked).catch(() => {});
+  }, [boot?.unlocked]);
+
+  useEffect(() => {
+    void refreshBootstrap(false);
     let unsubTheme: (() => void) | null = null;
     let unsubLock: (() => void) | null = null;
+    let unsubLedger: (() => void) | null = null;
     void listenThemeChanged((theme) => {
       applyThemeToDocument(theme);
       setBoot((prev) => (prev ? { ...prev, theme } : prev));
     }).then((fn) => {
       unsubTheme = fn;
     });
+    void listenLedgerChanged(() => {
+      setLedgerSyncTick((n) => n + 1);
+    }).then((fn) => {
+      unsubLedger = fn;
+    });
     void listenSessionLocked(() => {
-      void refreshBootstrap();
+      // Immediately clear draft UI & re-enable capture protection without triggering auto-unlock.
+      setBoot((prev) => applySessionLockedToBootstrap(prev));
+      setBusy(false);
+      setError(null);
+      void ipc.setContentProtected(true).catch(() => {});
+      void refreshBootstrap(true);
     }).then((fn) => {
       unsubLock = fn;
     });
     return () => {
       if (unsubTheme) unsubTheme();
+      if (unsubLedger) unsubLedger();
       if (unsubLock) unsubLock();
     };
   }, []);
@@ -171,6 +230,7 @@ export function QuickEntryWindowApp() {
         standalone
         defaultDate={boot.today ?? ""}
         initialTab="expense"
+        syncTrigger={ledgerSyncTick}
         onClose={closeWindow}
         onCommitted={async () => {
           closeWindow();

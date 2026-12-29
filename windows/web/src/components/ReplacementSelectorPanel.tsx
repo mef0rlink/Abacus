@@ -6,18 +6,20 @@ import type {
 import {
   formatPlainYuan,
   formatYuan,
+  isZeroCents,
   parsePositiveYuanToCents,
+  toBigIntCents,
 } from "../utils/format";
 import { IconCheck, IconWarning } from "./SvgIcons";
 
 export type PoolLotSelections = Record<string, Record<string, string>>;
 
-export function sumLotSelectionCents(map: Record<string, string> | undefined): number {
-  if (!map) return 0;
-  let total = 0;
+export function sumLotSelectionCents(map: Record<string, string> | undefined): bigint {
+  if (!map) return 0n;
+  let total = 0n;
   for (const val of Object.values(map)) {
     const parsed = parsePositiveYuanToCents(val);
-    if (parsed !== null) total += parsed;
+    if (parsed !== null) total += BigInt(parsed);
   }
   return total;
 }
@@ -31,15 +33,15 @@ export function isRecoverySelectionSatisfied(
   if (!lotMap) return false;
   const entries = Object.entries(lotMap).filter(([, v]) => v.trim().length > 0);
   if (entries.length === 0) return false;
-  let sum = 0;
+  let sum = 0n;
   for (const [lotId, raw] of entries) {
     const parsed = parsePositiveYuanToCents(raw);
     if (parsed === null) return false;
     const cand = preview.replacement_candidates.find((c) => c.lot_id === lotId);
     if (!cand || parsed > cand.available_amount_cents) return false;
-    sum += parsed;
+    sum += BigInt(parsed);
   }
-  return sum === preview.shortfall_amount_cents;
+  return sum === toBigIntCents(preview.shortfall_amount_cents);
 }
 
 export function toReplacementSelectionList(
@@ -85,8 +87,10 @@ export function ReplacementSelectorPanel({
       delete next[lotId];
     } else {
       const currentSelected = sumLotSelectionCents(next);
-      const remainingNeed = Math.max(0, preview.shortfall_amount_cents - currentSelected);
-      const take = remainingNeed > 0 ? Math.min(availableCents, remainingNeed) : availableCents;
+      const shortfall = toBigIntCents(preview.shortfall_amount_cents);
+      const remainingNeed = shortfall > currentSelected ? shortfall - currentSelected : 0n;
+      const availBig = BigInt(availableCents);
+      const take = remainingNeed > 0n && remainingNeed < availBig ? remainingNeed : availBig;
       next[lotId] = formatPlainYuan(take);
     }
     onChange(next);
@@ -97,7 +101,7 @@ export function ReplacementSelectorPanel({
   }
 
   const selectedTotalCents = sumLotSelectionCents(selectedMap);
-  const diffCents = preview.shortfall_amount_cents - selectedTotalCents;
+  const diffCents = toBigIntCents(preview.shortfall_amount_cents) - selectedTotalCents;
   const hasInvalid = Object.entries(selectedMap).some(([lotId, raw]) => {
     const parsed = parsePositiveYuanToCents(raw);
     if (parsed === null) return true;
@@ -132,8 +136,8 @@ export function ReplacementSelectorPanel({
         <div class="alert alert-danger row-gap">
           <IconWarning className="icon-sm" />
           <span>
-            {preview.outstanding_outflow_cents === 0 &&
-            preview.max_recoverable_amount_cents === 0
+            {isZeroCents(preview.outstanding_outflow_cents) &&
+            isZeroCents(preview.max_recoverable_amount_cents)
               ? "该笔转出资金已全部回流至原资金池，无需重复追回。"
               : `可追回总额（${formatYuan(preview.max_recoverable_amount_cents)}）不足以满足本次请求（${formatYuan(preview.requested_amount_cents)}），整项操作不可提交。`}
           </span>
@@ -181,15 +185,15 @@ export function ReplacementSelectorPanel({
             <h3 class="recovery-block-title">显式勾选替代来源片段（严格补齐缺口）</h3>
             <span
               class={
-                diffCents === 0 && !hasInvalid
+                diffCents === 0n && !hasInvalid
                   ? "hint-text text-income"
                   : "hint-text text-danger"
               }
             >
               {`缺口 ${formatYuan(preview.shortfall_amount_cents)} · 已选 ${formatYuan(selectedTotalCents)} · ${
-                diffCents === 0
+                diffCents === 0n
                   ? "已匹配"
-                  : diffCents > 0
+                  : diffCents > 0n
                     ? `差 ${formatYuan(diffCents)}`
                     : `超 ${formatYuan(-diffCents)}`
               }`}

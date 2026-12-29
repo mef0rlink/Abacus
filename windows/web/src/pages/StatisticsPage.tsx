@@ -63,13 +63,21 @@ export function StatisticsPage({
     }
   }
 
+  const expectedCustomStart = customStart || anchorDate || today;
+  const expectedCustomEnd = customEnd || anchorDate || today;
+  const dataMatchesQuery =
+    !!data &&
+    data.granularity === granularity &&
+    (granularity !== "custom" ||
+      (data.start_date === expectedCustomStart && data.end_date === expectedCustomEnd));
+
   return (
     <section class="page-enter">
       <div class="page-header">
         <div>
           <h1 class="page-title">收支统计</h1>
           <p class="page-subtitle">
-            {data
+            {dataMatchesQuery && data
               ? `${data.start_date} 至 ${data.end_date} · 跨月退款追溯冲销原支出日期，不计入收入`
               : "按日、周（周一首日）、月、年或任意区间统计"}
           </p>
@@ -155,8 +163,12 @@ export function StatisticsPage({
         </div>
       )}
 
-      {loading && !data ? (
-        <div class="empty-box">正在聚合统计数据…</div>
+      {!dataMatchesQuery ? (
+        loading ? (
+          <div class="empty-box">正在聚合统计数据…</div>
+        ) : (
+          <div class="empty-box">当前统计条件尚未生效，请修正日期范围后重试。</div>
+        )
       ) : data ? (
         <>
           <div class="kpi-grid">

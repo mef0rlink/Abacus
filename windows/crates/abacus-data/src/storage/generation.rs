@@ -16,9 +16,11 @@ use crate::storage::validation::{file_sha256_hex, validate_windows_database};
 
 pub const ACTIVE_POINTER_FILE: &str = "active_generation.json";
 pub const GENERATIONS_DIR: &str = "generations";
+pub const PRESERVED_GENERATIONS_DIR: &str = "preserved_generations";
 pub const SAFETY_BACKUPS_DIR: &str = "safety-backups";
 pub const TMP_DIR: &str = "tmp";
 pub const LOCK_FILE_NAME: &str = ".abacus.lock";
+pub const PRESERVE_PENDING_MARKER: &str = ".preserve-pending";
 pub const DB_FILE_NAME: &str = "ledger.db";
 pub const ENVELOPE_FILE_NAME: &str = "envelope.json";
 pub const POINTER_FORMAT_VERSION: u32 = 1;
@@ -133,10 +135,16 @@ pub struct ActiveGenerationPointer {
     pub format_version: u32,
     pub generation_id: String,
     pub envelope_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope_file: Option<String>,
     pub updated_at: i64,
 }
 
 impl ActiveGenerationPointer {
+    pub fn envelope_file_name(&self) -> &str {
+        self.envelope_file.as_deref().unwrap_or(ENVELOPE_FILE_NAME)
+    }
+
     pub fn validate(&self) -> Result<(), DataError> {
         if self.format_version != POINTER_FORMAT_VERSION {
             return Err(DataError::Core(CoreError::validation(
@@ -163,6 +171,21 @@ impl ActiveGenerationPointer {
                 "invalid envelope_sha256 in active pointer",
             )));
         }
+        if let Some(ref fname) = self.envelope_file {
+            if fname.is_empty()
+                || !fname.starts_with("envelope")
+                || !fname.ends_with(".json")
+                || fname.contains("..")
+                || !fname
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            {
+                return Err(DataError::Core(CoreError::validation(
+                    codes::UNSUPPORTED_ENVELOPE,
+                    "invalid envelope_file in active pointer",
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -171,8 +194,17 @@ impl ActiveGenerationPointer {
 pub enum GenerationStatus {
     Uninitialized,
     Active(ActiveGenerationPointer),
+    OrphanedGenerations {
+        generation_ids: Vec<String>,
+    },
     LegacyOrphan,
-    MissingDatabase { generation_id: String },
+    MissingDatabase {
+        generation_id: String,
+    },
+    CorruptDatabase {
+        generation_id: String,
+        reason: String,
+    },
     CorruptPointer(String),
 }
 
@@ -180,14 +212,26 @@ pub enum GenerationStatus {
 pub enum GenerationFaultPoint {
     SafetyBackupCreated,
     NewGenerationPrepared,
+    BeforeEnvelopeWrite,
     EnvelopeWritten,
     PointerSwitched,
+    BeforePreserveMove,
     MigrationCloneValidated,
 }
 
 #[derive(Debug, Clone)]
 pub struct GenerationStore {
     root_dir: PathBuf,
+}
+
+/// Tracks a pre-created preservation directory and `.preserve-pending` markers
+/// staged BEFORE `active_generation.json` is switched to a new generation (H8).
+#[derive(Debug, Clone)]
+pub struct StagedPreservation {
+    pub preserved_root: PathBuf,
+    pub dirs_to_preserve: Vec<(String, PathBuf)>,
+    pub has_legacy: bool,
+    pub newly_marked_dirs: Vec<PathBuf>,
 }
 
 impl GenerationStore {
@@ -219,12 +263,52 @@ impl GenerationStore {
         self.generation_dir(generation_id).join(ENVELOPE_FILE_NAME)
     }
 
+    pub fn envelope_file_for_pointer(&self, ptr: &ActiveGenerationPointer) -> PathBuf {
+        self.generation_dir(&ptr.generation_id)
+            .join(ptr.envelope_file_name())
+    }
+
+    pub fn preserved_generations_dir(&self) -> PathBuf {
+        self.root_dir.join(PRESERVED_GENERATIONS_DIR)
+    }
+
     pub fn safety_backups_dir(&self) -> PathBuf {
         self.root_dir.join(SAFETY_BACKUPS_DIR)
     }
 
     pub fn temp_dir(&self) -> PathBuf {
         self.root_dir.join(TMP_DIR)
+    }
+
+    fn scan_orphaned_generations(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.generations_dir()) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let has_db = path.join(DB_FILE_NAME).exists();
+            let has_env = fs::read_dir(&path)
+                .ok()
+                .map(|sub| {
+                    sub.flatten().any(|f| {
+                        f.file_name().to_str().is_some_and(|name| {
+                            name.starts_with("envelope") && name.ends_with(".json")
+                        })
+                    })
+                })
+                .unwrap_or(false);
+            if has_db || has_env {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    found.push(name.to_owned());
+                }
+            }
+        }
+        found.sort();
+        found
     }
 
     pub fn inspect(&self) -> GenerationStatus {
@@ -249,18 +333,90 @@ impl GenerationStore {
             if let Err(e) = ptr.validate() {
                 return GenerationStatus::CorruptPointer(e.to_string());
             }
-            if !self.database_file(&ptr.generation_id).exists() {
+            let db_path = self.database_file(&ptr.generation_id);
+            if !db_path.exists() {
                 return GenerationStatus::MissingDatabase {
                     generation_id: ptr.generation_id,
                 };
             }
-            if !self.envelope_file(&ptr.generation_id).exists() {
+            match fs::metadata(&db_path) {
+                Err(e) => {
+                    return GenerationStatus::CorruptDatabase {
+                        generation_id: ptr.generation_id,
+                        reason: format!("无法读取主数据库文件状态：{e}"),
+                    };
+                }
+                Ok(meta) if !meta.is_file() => {
+                    return GenerationStatus::CorruptDatabase {
+                        generation_id: ptr.generation_id,
+                        reason: "主数据库路径不是常规文件".to_owned(),
+                    };
+                }
+                Ok(meta) if meta.len() == 0 => {
+                    return GenerationStatus::CorruptDatabase {
+                        generation_id: ptr.generation_id,
+                        reason: "主数据库文件为空（0 字节）".to_owned(),
+                    };
+                }
+                Ok(_) => {}
+            }
+            let env_path = self.envelope_file_for_pointer(&ptr);
+            if !env_path.exists() {
                 return GenerationStatus::CorruptPointer(format!(
-                    "envelope.json missing for generation '{}'",
+                    "{} missing for generation '{}'",
+                    ptr.envelope_file_name(),
                     ptr.generation_id
                 ));
             }
+            // R02: Verify envelope digest & generation binding during inspect() so corruption enters recovery.
+            let actual_sha = match file_sha256_hex(&env_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    return GenerationStatus::CorruptPointer(format!(
+                        "failed to hash {}: {e}",
+                        ptr.envelope_file_name()
+                    ));
+                }
+            };
+            if !actual_sha.eq_ignore_ascii_case(&ptr.envelope_sha256) {
+                return GenerationStatus::CorruptPointer(format!(
+                    "{} SHA-256 mismatch with active pointer",
+                    ptr.envelope_file_name()
+                ));
+            }
+            let env_raw = match fs::read_to_string(&env_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    return GenerationStatus::CorruptPointer(format!(
+                        "failed to read {}: {e}",
+                        ptr.envelope_file_name()
+                    ));
+                }
+            };
+            match SecurityEnvelope::from_json(&env_raw) {
+                Ok(env) if env.generation_id == ptr.generation_id => {}
+                Ok(_) => {
+                    return GenerationStatus::CorruptPointer(format!(
+                        "{} generationID does not match active pointer",
+                        ptr.envelope_file_name()
+                    ));
+                }
+                Err(e) => {
+                    return GenerationStatus::CorruptPointer(format!(
+                        "invalid {}: {e}",
+                        ptr.envelope_file_name()
+                    ));
+                }
+            }
             return GenerationStatus::Active(ptr);
+        }
+
+        // R06: Detect managed generations/ subdirectories when active_generation.json is missing.
+        let orphans = self.scan_orphaned_generations();
+        if !orphans.is_empty() {
+            return GenerationStatus::OrphanedGenerations {
+                generation_ids: orphans,
+            };
         }
 
         // W07/W08: detect orphaned root-level ledger.db or envelope.json without active pointer.
@@ -285,6 +441,24 @@ impl GenerationStore {
                     format!("代次 '{generation_id}' 的主数据库文件缺失，请从加密备份恢复"),
                 )))
             }
+            GenerationStatus::CorruptDatabase {
+                generation_id,
+                reason,
+            } => Err(DataError::Core(CoreError::validation(
+                codes::CORRUPT_DATABASE,
+                format!(
+                    "代次 '{generation_id}' 的主数据库文件异常（{reason}），已拒绝自动新建或覆盖，原目录已保留，请从加密备份恢复"
+                ),
+            ))),
+            GenerationStatus::OrphanedGenerations { generation_ids } => {
+                Err(DataError::Core(CoreError::validation(
+                    codes::MISSING_DATABASE,
+                    format!(
+                        "检测到丢失指针文件的遗留账本代次（{}），已拒绝自动新建或覆盖",
+                        generation_ids.join("、")
+                    ),
+                )))
+            }
             GenerationStatus::LegacyOrphan => Err(DataError::Core(CoreError::validation(
                 codes::MISSING_DATABASE,
                 "检测到未受管的遗留数据库或信封文件，已拒绝自动覆盖",
@@ -300,12 +474,15 @@ impl GenerationStore {
         &self,
     ) -> Result<(ActiveGenerationPointer, SecurityEnvelope), DataError> {
         let ptr = self.read_active_pointer()?;
-        let env_path = self.envelope_file(&ptr.generation_id);
+        let env_path = self.envelope_file_for_pointer(&ptr);
         let actual_sha = file_sha256_hex(&env_path)?;
         if !actual_sha.eq_ignore_ascii_case(&ptr.envelope_sha256) {
             return Err(DataError::Core(CoreError::validation(
                 codes::UNSUPPORTED_ENVELOPE,
-                "envelope.json SHA-256 mismatch with active pointer",
+                format!(
+                    "{} SHA-256 mismatch with active pointer",
+                    ptr.envelope_file_name()
+                ),
             )));
         }
         let raw = fs::read_to_string(&env_path)?;
@@ -327,10 +504,20 @@ impl GenerationStore {
         create_only: bool,
     ) -> Result<ActiveGenerationPointer, DataError> {
         let envelope_sha256 = file_sha256_hex(envelope_path)?;
+        let file_name = envelope_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(ENVELOPE_FILE_NAME);
+        let envelope_file = if file_name == ENVELOPE_FILE_NAME {
+            None
+        } else {
+            Some(file_name.to_owned())
+        };
         let ptr = ActiveGenerationPointer {
             format_version: POINTER_FORMAT_VERSION,
             generation_id: generation_id.to_owned(),
             envelope_sha256,
+            envelope_file,
             updated_at,
         };
         ptr.validate()?;
@@ -354,6 +541,20 @@ impl GenerationStore {
         env: &SecurityEnvelope,
         updated_at: i64,
     ) -> Result<ActiveGenerationPointer, DataError> {
+        self.update_active_envelope_with_fault(env, updated_at, |_| Ok(()))
+    }
+
+    /// R02: Writes a brand-new versioned envelope file and switches `active_generation.json`
+    /// atomically so an interruption at any point leaves either the old or new pair completely valid.
+    pub fn update_active_envelope_with_fault<F>(
+        &self,
+        env: &SecurityEnvelope,
+        updated_at: i64,
+        fault: F,
+    ) -> Result<ActiveGenerationPointer, DataError>
+    where
+        F: Fn(GenerationFaultPoint) -> Result<(), DataError>,
+    {
         let _lock = DirectoryLock::acquire(&self.root_dir)?;
         let ptr = self.read_active_pointer()?;
         if env.generation_id != ptr.generation_id {
@@ -362,9 +563,229 @@ impl GenerationStore {
                 "envelope generationID mismatch",
             )));
         }
-        let env_path = self.envelope_file(&ptr.generation_id);
-        write_file_atomic(&env_path, env.to_json_pretty()?.as_bytes())?;
-        self.write_pointer(&ptr.generation_id, &env_path, updated_at, false)
+        let gen_dir = self.generation_dir(&ptr.generation_id);
+        let new_env_name = format!("envelope.{}.json", generate_uuid_v4());
+        let new_env_path = gen_dir.join(&new_env_name);
+        let serialized = env.to_json_pretty()?;
+
+        fault(GenerationFaultPoint::BeforeEnvelopeWrite)?;
+        write_file_create_new(&new_env_path, serialized.as_bytes())?;
+
+        let switch_res = (|| -> Result<ActiveGenerationPointer, DataError> {
+            fault(GenerationFaultPoint::EnvelopeWritten)?;
+            self.write_pointer(&ptr.generation_id, &new_env_path, updated_at, false)
+        })();
+        let new_ptr = match switch_res {
+            Ok(p) => p,
+            Err(err) => {
+                let _ = fs::remove_file(&new_env_path);
+                return Err(err);
+            }
+        };
+
+        fault(GenerationFaultPoint::PointerSwitched)?;
+        if let Ok(entries) = fs::read_dir(&gen_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with("envelope")
+                            && name.ends_with(".json")
+                            && name != new_env_name
+                        {
+                            let _ = fs::remove_file(&path);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(new_ptr)
+    }
+
+    /// Returns `true` when `generation_id` carries `.preserve-pending` from an interrupted or
+    /// failed preservation attempt and must NEVER be deleted automatically (H8).
+    pub fn is_generation_preserve_protected(&self, generation_id: &str) -> bool {
+        self.generation_dir(generation_id)
+            .join(PRESERVE_PENDING_MARKER)
+            .exists()
+    }
+
+    /// Stages the preservation directory, old pointer copy, and `.preserve-pending` markers
+    /// BEFORE switching `active_generation.json` so failures leave the original ledger active (H8).
+    pub fn stage_preservation(
+        &self,
+        dirs_to_preserve: Vec<(String, PathBuf)>,
+        has_legacy: bool,
+        old_pointer_bytes: Option<&[u8]>,
+        now_unix: i64,
+    ) -> Result<Option<StagedPreservation>, DataError> {
+        if dirs_to_preserve.is_empty() && !has_legacy && old_pointer_bytes.is_none() {
+            return Ok(None);
+        }
+
+        let preserved_root = self
+            .preserved_generations_dir()
+            .join(format!("preserved-{now_unix}-{}", generate_uuid_v4()));
+        let mut newly_marked_dirs = Vec::new();
+
+        let stage_res = (|| -> Result<(), DataError> {
+            fs::create_dir_all(&preserved_root)?;
+            if !dirs_to_preserve.is_empty() {
+                fs::create_dir_all(preserved_root.join(GENERATIONS_DIR))?;
+            }
+            if has_legacy {
+                fs::create_dir_all(preserved_root.join("legacy"))?;
+            }
+            if let Some(bytes) = old_pointer_bytes {
+                write_file_create_new(&preserved_root.join(ACTIVE_POINTER_FILE), bytes)?;
+            }
+            for (_, src) in &dirs_to_preserve {
+                let marker = src.join(PRESERVE_PENDING_MARKER);
+                if !marker.exists() {
+                    write_file_create_new(&marker, b"preserve-pending\n")?;
+                    newly_marked_dirs.push(src.clone());
+                }
+            }
+            sync_dir_best_effort(&preserved_root);
+            Ok(())
+        })();
+
+        if let Err(err) = stage_res {
+            for dir in &newly_marked_dirs {
+                let _ = fs::remove_file(dir.join(PRESERVE_PENDING_MARKER));
+            }
+            let _ = fs::remove_dir_all(&preserved_root);
+            return Err(err);
+        }
+
+        Ok(Some(StagedPreservation {
+            preserved_root,
+            dirs_to_preserve,
+            has_legacy,
+            newly_marked_dirs,
+        }))
+    }
+
+    /// Cleans up newly placed markers and the staged preservation directory after a rollback.
+    pub fn abort_staged_preservation(&self, staged: &StagedPreservation) {
+        for dir in &staged.newly_marked_dirs {
+            let _ = fs::remove_file(dir.join(PRESERVE_PENDING_MARKER));
+        }
+        let _ = fs::remove_dir_all(&staged.preserved_root);
+    }
+
+    /// Moves all staged generation directories and legacy files into `preserved_root`.
+    /// On any move failure, rolls back every already-moved item to its original path (H8).
+    pub fn commit_staged_preservation<F>(
+        &self,
+        staged: &StagedPreservation,
+        fault: &F,
+    ) -> Result<PathBuf, DataError>
+    where
+        F: Fn(GenerationFaultPoint) -> Result<(), DataError>,
+    {
+        fault(GenerationFaultPoint::BeforePreserveMove)?;
+
+        let mut moved_items: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let move_res = (|| -> Result<(), DataError> {
+            if !staged.dirs_to_preserve.is_empty() {
+                let gen_dest = staged.preserved_root.join(GENERATIONS_DIR);
+                for (name, src) in &staged.dirs_to_preserve {
+                    if !src.exists() {
+                        continue;
+                    }
+                    let dst = gen_dest.join(name);
+                    fs::rename(src, &dst)?;
+                    moved_items.push((src.clone(), dst));
+                }
+            }
+            if staged.has_legacy {
+                let legacy_dest = staged.preserved_root.join("legacy");
+                for file_name in [DB_FILE_NAME, ENVELOPE_FILE_NAME] {
+                    let src = self.root_dir.join(file_name);
+                    if src.exists() {
+                        let dst = legacy_dest.join(file_name);
+                        fs::rename(&src, &dst)?;
+                        moved_items.push((src, dst));
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = move_res {
+            for (src, dst) in moved_items.into_iter().rev() {
+                let _ = fs::rename(&dst, &src);
+            }
+            return Err(err);
+        }
+
+        // Only clear markers on destination copies after all moves succeeded.
+        for (_, dst) in &moved_items {
+            if dst.is_dir() {
+                let _ = fs::remove_file(dst.join(PRESERVE_PENDING_MARKER));
+            }
+        }
+        sync_dir_best_effort(&staged.preserved_root);
+        Ok(staged.preserved_root.clone())
+    }
+
+    /// Removes ONLY `target_generation_id` when it is verified replaceable, not the active
+    /// generation, and not protected by `.preserve-pending` (H8).
+    pub fn cleanup_verified_generation(
+        &self,
+        target_generation_id: &str,
+        keep_generation_id: &str,
+    ) {
+        if target_generation_id == keep_generation_id {
+            return;
+        }
+        if self.is_generation_preserve_protected(target_generation_id) {
+            return;
+        }
+        let path = self.generation_dir(target_generation_id);
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+
+    /// R01: Preserves stale generations and orphaned root-level ledger files into
+    /// `preserved_generations/preserved-<ts>-<uuid>/` without deleting any original bytes.
+    pub fn preserve_stale_generations(
+        &self,
+        keep_generation_id: &str,
+        old_pointer_bytes: Option<&[u8]>,
+        now_unix: i64,
+    ) -> Result<Option<PathBuf>, DataError> {
+        let mut stale_dirs = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.generations_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name != keep_generation_id {
+                            stale_dirs.push((name.to_owned(), path));
+                        }
+                    }
+                }
+            }
+        }
+        let legacy_db = self.root_dir.join(DB_FILE_NAME);
+        let legacy_env = self.root_dir.join(ENVELOPE_FILE_NAME);
+        let has_legacy = legacy_db.exists() || legacy_env.exists();
+
+        let Some(staged) =
+            self.stage_preservation(stale_dirs, has_legacy, old_pointer_bytes, now_unix)?
+        else {
+            return Ok(None);
+        };
+        match self.commit_staged_preservation(&staged, &|_| Ok(())) {
+            Ok(root) => Ok(Some(root)),
+            Err(err) => {
+                self.abort_staged_preservation(&staged);
+                Err(err)
+            }
+        }
     }
 
     pub fn cleanup_stale_generations(&self, keep_generation_id: &str) {
@@ -375,7 +796,7 @@ impl GenerationStore {
             let path = entry.path();
             if path.is_dir() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name != keep_generation_id {
+                    if name != keep_generation_id && !self.is_generation_preserve_protected(name) {
                         let _ = fs::remove_dir_all(&path);
                     }
                 }
@@ -427,7 +848,7 @@ impl SecureLedgerOpener {
                     false,
                     true,
                 )?;
-                LedgerSchema::migrate(&mut db, now_unix)?;
+                LedgerSchema::initialize_new(&mut db, now_unix)?;
                 write_file_create_new(&env_path, envelope.to_json_pretty()?.as_bytes())?;
                 let ptr = store_meta.write_pointer(&gen_id, &env_path, now_unix, true)?;
                 let ledger = SqlCipherLedgerStore::from_database(db)?;
@@ -468,6 +889,18 @@ impl SecureLedgerOpener {
                 format!("主数据库文件不存在: {}", db_path.display()),
             )));
         }
+        let db_meta = fs::metadata(&db_path).map_err(|e| {
+            DataError::Core(CoreError::validation(
+                codes::CORRUPT_DATABASE,
+                format!("无法读取主数据库文件状态: {} ({e})", db_path.display()),
+            ))
+        })?;
+        if !db_meta.is_file() || db_meta.len() == 0 {
+            return Err(DataError::Core(CoreError::validation(
+                codes::CORRUPT_DATABASE,
+                "已初始化账本的主数据库文件为空或无效，已拒绝自动重建空账并保留现场，请从加密备份恢复",
+            )));
+        }
 
         let db = SqlCipherDatabase::open_with_options(
             &db_path,
@@ -478,6 +911,12 @@ impl SecureLedgerOpener {
             true,
         )?;
         let version = db.user_version()?;
+        if version <= 0 {
+            return Err(DataError::Core(CoreError::validation(
+                codes::CORRUPT_DATABASE,
+                "已初始化账本的数据库版本为 0，疑似损坏或未完成初始化，已拒绝自动重建空账并保留现场，请从加密备份恢复",
+            )));
+        }
         if version > SCHEMA_VERSION {
             return Err(DataError::Core(CoreError::coded(
                 ErrorCode::BackupIncompatible,
@@ -544,7 +983,7 @@ impl SecureLedgerOpener {
                 false,
                 true,
             )?;
-            LedgerSchema::migrate(&mut clone_db, now_unix)?;
+            LedgerSchema::upgrade_existing(&mut clone_db, now_unix)?;
             let _ = validate_windows_database(&clone_db, now_unix)?;
             fault(GenerationFaultPoint::MigrationCloneValidated)?;
 
@@ -557,7 +996,7 @@ impl SecureLedgerOpener {
             fault(GenerationFaultPoint::PointerSwitched)?;
 
             let ledger = SqlCipherLedgerStore::from_database(clone_db)?;
-            store_meta.cleanup_stale_generations(&new_gen_id);
+            store_meta.cleanup_verified_generation(&ptr.generation_id, &new_gen_id);
             Ok(OpenedGeneration {
                 pointer: new_ptr,
                 envelope: new_env,

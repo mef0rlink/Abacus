@@ -34,11 +34,25 @@ impl SqlCipherDatabase {
         read_only: bool,
         enable_wal: bool,
     ) -> Result<Self, DataError> {
-        if (!create || read_only) && !path.exists() {
-            return Err(DataError::Core(CoreError::validation(
-                codes::MISSING_DATABASE,
-                format!("database file does not exist: {}", path.display()),
-            )));
+        if !create || read_only {
+            if !path.exists() {
+                return Err(DataError::Core(CoreError::validation(
+                    codes::MISSING_DATABASE,
+                    format!("database file does not exist: {}", path.display()),
+                )));
+            }
+            let meta = std::fs::metadata(path).map_err(|e| {
+                DataError::Core(CoreError::validation(
+                    codes::CORRUPT_DATABASE,
+                    format!("database file is unreadable: {} ({e})", path.display()),
+                ))
+            })?;
+            if !meta.is_file() || meta.len() == 0 {
+                return Err(DataError::Core(CoreError::validation(
+                    codes::CORRUPT_DATABASE,
+                    format!("database file is empty or invalid: {}", path.display()),
+                )));
+            }
         }
 
         let flags = if read_only {

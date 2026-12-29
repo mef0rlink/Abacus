@@ -6,10 +6,24 @@ use crate::domain::budget::{Budget, BudgetChange, BudgetOverdraftWarning};
 use crate::domain::funds::{
     BudgetId, FundLot, LotMovement, OperationId, Pool, PoolId, PoolKind, Posting, TransactionId,
 };
+use crate::domain::recurring::RecurringOccurrence;
 use crate::domain::settlement::{BudgetSettlement, SettlementOperationLink};
 use crate::domain::transaction::{Category, ExpenseBudgetLink, IncomeAllocation, Transaction};
 use crate::domain::trash::{TrashGroup, PURGED_BUDGET_PLACEHOLDER};
 use crate::errors::{codes, CoreError, ErrorCode};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecurringOccurrencePlanAction {
+    ConfirmPending {
+        occurrence_id: String,
+        transaction_id: String,
+        #[serde(default)]
+        expected_rule_id: Option<String>,
+        #[serde(default)]
+        expected_rule_fingerprint: Option<String>,
+    },
+    InsertRecorded(RecurringOccurrence),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlanWarning {
@@ -254,6 +268,8 @@ pub struct ChangePlan {
     pub trash_groups_to_delete: Vec<String>,
     #[serde(default)]
     pub recovered_source_operation_id: Option<OperationId>,
+    #[serde(default)]
+    pub recurring_occurrence_action: Option<RecurringOccurrencePlanAction>,
 }
 
 impl ChangePlan {
@@ -288,6 +304,7 @@ impl ChangePlan {
             trash_groups_to_add: Vec::new(),
             trash_groups_to_delete: Vec::new(),
             recovered_source_operation_id: None,
+            recurring_occurrence_action: None,
         }
     }
 }

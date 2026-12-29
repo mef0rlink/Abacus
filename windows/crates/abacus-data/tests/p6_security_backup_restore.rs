@@ -206,6 +206,25 @@ fn real_macos_backup_sample_restores_and_validates_on_windows() {
         Money::from_cents(35_000)
     );
 
+    // N8: Verify budget original quota, spent, balance, total_funded, and explicit import warning
+    let budgets_view = opened
+        .store
+        .query_budgets_view(LedgerDate::new(2026, 10, 9).unwrap())
+        .unwrap();
+    let bh = budgets_view
+        .budgets
+        .iter()
+        .find(|b| b.summary.id == "budget-h")
+        .expect("budget-h present in budgets view");
+    assert_eq!(bh.summary.amount_cents, 10_000);
+    assert_eq!(bh.summary.spent_cents, 800);
+    assert_eq!(bh.summary.balance_cents, 9_200);
+    assert_eq!(bh.summary.total_funded_cents, 10_000);
+    assert!(
+        !restored.import_warnings.is_empty(),
+        "expected explicit warning when folding GRDB creation snapshot into initial quota"
+    );
+
     let settings = SecuritySettingsStore::load(&opened.store).unwrap();
     assert_eq!(settings.auto_lock, AutoLockInterval::FifteenMinutes);
 

@@ -226,21 +226,35 @@ DESKTOP_TARGETS = (
     "aarch64-apple-darwin",
 )
 
-DEFAULT_RUST_HOME = Path("/Users/mima0000/Documents/develop/rust")
-
-
-def resolve_cargo_command() -> tuple[str, dict[str, str]]:
-    env = os.environ.copy()
+def resolve_cargo_command(
+    base_env: dict[str, str] | None = None,
+    default_cargo_bin: Path | None = None,
+) -> tuple[str, dict[str, str]]:
+    env = (base_env if base_env is not None else os.environ).copy()
     cargo = shutil.which("cargo", path=env.get("PATH"))
     if cargo:
         return cargo, env
-    fallback_cargo = DEFAULT_RUST_HOME / "cargo" / "bin" / "cargo"
-    if fallback_cargo.exists():
-        env.setdefault("RUSTUP_HOME", str(DEFAULT_RUST_HOME / "rustup"))
-        env.setdefault("CARGO_HOME", str(DEFAULT_RUST_HOME / "cargo"))
-        env["PATH"] = f"{fallback_cargo.parent}{os.pathsep}{env.get('PATH', '')}"
-        return str(fallback_cargo), env
-    raise FileNotFoundError("cargo not found in PATH or /Users/mima0000/Documents/develop/rust/cargo/bin")
+
+    candidates: list[Path] = []
+    cargo_home = env.get("CARGO_HOME", "").strip()
+    if cargo_home:
+        candidates.append(Path(cargo_home) / "bin")
+    else:
+        candidates.append(
+            default_cargo_bin if default_cargo_bin is not None else Path.home() / ".cargo" / "bin"
+        )
+
+    for bin_dir in candidates:
+        cargo = shutil.which("cargo", path=str(bin_dir))
+        if cargo:
+            existing_path = env.get("PATH", "")
+            env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else str(bin_dir)
+            return cargo, env
+
+    raise FileNotFoundError(
+        "cargo not found in PATH, CARGO_HOME/bin, or ~/.cargo/bin; "
+        "ensure Rust is installed and set PATH (or CARGO_HOME / RUSTUP_HOME) before running check-invariants.py"
+    )
 
 
 def _dep_name(raw: str) -> str:
@@ -773,7 +787,51 @@ def run_self_test() -> int:
                 file=sys.stderr,
             )
             return 1
-    print(f"SELF-TEST PASS: clean fixture + {len(cases) + 1} negative cases intercepted.")
+
+        # X4: resolve_cargo_command discovers CARGO_HOME/bin and reports clear guidance when missing
+        fake_cargo_home = Path(tmp) / "fake_cargo_home"
+        fake_bin = fake_cargo_home / "bin"
+        fake_bin.mkdir(parents=True)
+        fake_cargo_name = "cargo.exe" if os.name == "nt" else "cargo"
+        fake_cargo = fake_bin / fake_cargo_name
+        fake_cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        if os.name != "nt":
+            fake_cargo.chmod(0o755)
+        resolved_bin, resolved_env = resolve_cargo_command(
+            base_env={"PATH": "", "CARGO_HOME": str(fake_cargo_home)},
+            default_cargo_bin=Path(tmp) / "nonexistent_default_bin",
+        )
+        if Path(resolved_bin).resolve() != fake_cargo.resolve():
+            print(
+                f"SELF-TEST FAIL: expected resolved cargo {fake_cargo}, got {resolved_bin}",
+                file=sys.stderr,
+            )
+            return 1
+        if str(fake_bin) not in resolved_env.get("PATH", "").split(os.pathsep):
+            print(
+                f"SELF-TEST FAIL: expected {fake_bin} prepended to PATH, got {resolved_env.get('PATH')!r}",
+                file=sys.stderr,
+            )
+            return 1
+
+        try:
+            resolve_cargo_command(
+                base_env={"PATH": ""},
+                default_cargo_bin=Path(tmp) / "nonexistent_default_bin",
+            )
+        except FileNotFoundError as exc:
+            msg = str(exc)
+            for token in ("PATH", "CARGO_HOME", "RUSTUP_HOME"):
+                if token not in msg:
+                    print(
+                        f"SELF-TEST FAIL: missing {token!r} in FileNotFoundError message: {msg!r}",
+                        file=sys.stderr,
+                    )
+                    return 1
+        else:
+            print("SELF-TEST FAIL: expected FileNotFoundError when cargo is missing", file=sys.stderr)
+            return 1
+    print(f"SELF-TEST PASS: clean fixture + {len(cases) + 3} negative/env cases intercepted.")
     return 0
 
 

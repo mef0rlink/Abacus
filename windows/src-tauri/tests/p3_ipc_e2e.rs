@@ -87,6 +87,8 @@ fn p3_end_to_end_scenarios_a_b_c_f_g_lock_theme_and_idempotency() {
             amount_yuan: "250.00".to_owned(),
             start_date: "2026-09-20".to_owned(),
             end_date: "2026-09-26".to_owned(),
+            unlink_out_of_range_expense_ids: vec![],
+            confirm_keep_out_of_range_expenses: false,
             expected_revision: None,
         })
         .unwrap();
@@ -495,6 +497,8 @@ fn w11_w12_w14_w15_w17_ipc_hardening() {
             amount_yuan: "100000000000.00".to_owned(),
             start_date: "2026-09-01".to_owned(),
             end_date: "2026-09-30".to_owned(),
+            unlink_out_of_range_expense_ids: vec![],
+            confirm_keep_out_of_range_expenses: false,
             expected_revision: None,
         })
         .unwrap();

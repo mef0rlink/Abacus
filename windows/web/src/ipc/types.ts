@@ -1,4 +1,6 @@
 export type ThemeMode = "system" | "warm" | "dark";
+/** Exact signed 64-bit integer cents transmitted losslessly as decimal strings (R35). */
+export type ExactCents = string | number;
 export type TransactionKind = "expense" | "income" | "refund";
 export type BudgetStatus = "future" | "active" | "archived" | "deleted";
 export type RouteId =
@@ -96,10 +98,23 @@ export interface SecuritySettings {
   minimize_to_tray_on_close?: boolean;
 }
 
+export interface DesktopHooksStatus {
+  supported: boolean;
+  tray_active: boolean;
+  hotkey_active: boolean;
+  session_lock_listener_active: boolean;
+  tray_error: string | null;
+  hotkey_error: string | null;
+  session_lock_error: string | null;
+}
+
 export interface SecuritySettingsView {
   settings: SecuritySettings;
   has_backup_password: boolean;
   biometric_available: boolean;
+  auto_backup_last_error?: string | null;
+  auto_backup_pending_retry?: boolean;
+  desktop_hooks?: DesktopHooksStatus;
 }
 
 export interface BackupSummary {
@@ -119,6 +134,12 @@ export interface BackupFileEntry {
   created_at: number;
 }
 
+export interface BackupPreviewDto extends BackupSummary {
+  canonical_path: string;
+  file_sha256: string;
+  import_warnings?: string[];
+}
+
 export interface UnlockAttemptResult {
   bootstrap: BootstrapState;
   unlocked: boolean;
@@ -130,29 +151,89 @@ export interface RestoreResultDto {
   summary: BackupSummary;
   new_recovery_key: string;
   safety_backup_path: string | null;
+  preserved_generation_path: string | null;
+  safety_backup_used_import_password: boolean;
+  import_warnings?: string[];
+  launch_auth_reset_to_required?: boolean;
 }
 
 export interface PeriodTotalsDto {
-  gross_expense_cents: number;
-  retroactive_refunds_cents: number;
-  net_expense_cents: number;
-  total_income_cents: number;
-  net_cashflow_cents: number;
-  period_refund_arrivals_cents: number;
+  gross_expense_cents: ExactCents;
+  retroactive_refunds_cents: ExactCents;
+  net_expense_cents: ExactCents;
+  total_income_cents: ExactCents;
+  net_cashflow_cents: ExactCents;
+  period_refund_arrivals_cents: ExactCents;
 }
 
 export interface DailyExpensePointDto {
   date: string;
   label: string;
-  gross_expense_cents: number;
-  retroactive_refund_cents: number;
-  net_expense_cents: number;
+  gross_expense_cents: ExactCents;
+  retroactive_refund_cents: ExactCents;
+  net_expense_cents: ExactCents;
 }
 
 export interface LinkedBudgetTagDto {
   budget_id: string;
   budget_name: string;
   deducted_amount_cents: number;
+  is_deleted?: boolean;
+}
+
+export interface InvalidLinkedBudgetDto {
+  budget_id: string;
+  budget_name: string;
+}
+
+export interface BudgetDeletePreviewDto {
+  revision: number;
+  budget_id: string;
+  budget_name: string;
+  remaining_balance_cents: ExactCents;
+  external_funded_remaining_cents: ExactCents;
+  active_linked_expense_count: number;
+  trashed_linked_expense_group_count: number;
+  requires_evacuation: boolean;
+  savings_pool_id: string;
+  unallocated_pool_id: string;
+}
+
+export interface BudgetOutOfRangeExpenseDto {
+  expense_id: string;
+  accounting_date: string;
+  category_name_snapshot: string;
+  amount_cents: number;
+  refunded_cents: number;
+  net_expense_cents: number;
+  note: string;
+}
+
+export interface UpdateBudgetPreviewDto {
+  revision: number;
+  budget_id: string;
+  budget_name: string;
+  old_start_date: string;
+  old_end_date: string;
+  new_start_date: string;
+  new_end_date: string;
+  out_of_range_expenses: BudgetOutOfRangeExpenseDto[];
+}
+
+export interface PurgeTrashGroupPreviewDto {
+  revision: number;
+  group_id: string;
+  has_budget_member: boolean;
+  budget_id: string | null;
+  budget_name: string | null;
+  remaining_balance_cents: ExactCents;
+  external_funded_remaining_cents: ExactCents;
+  active_linked_expense_count: number;
+  trashed_linked_expense_group_count: number;
+  trashed_allocated_income_group_count: number;
+  requires_evacuation: boolean;
+  savings_pool_id: string;
+  unallocated_pool_id: string;
 }
 
 export interface IncomeAllocationViewDto {
@@ -197,15 +278,15 @@ export interface BudgetSummaryDto {
   pool_id: string;
   name: string;
   amount_cents: number;
-  total_funded_cents: number;
-  balance_cents: number;
-  spent_cents: number;
+  total_funded_cents: ExactCents;
+  balance_cents: ExactCents;
+  spent_cents: ExactCents;
   start_date: string;
   end_date: string;
   status: BudgetStatus;
   is_overdraft: boolean;
   lifecycle_generation: number;
-  settled_carried_cents: number;
+  settled_carried_cents: ExactCents;
 }
 
 export interface BudgetDetailDto extends BudgetSummaryDto {
@@ -237,10 +318,11 @@ export interface OverviewView {
   month_start: string;
   month_end: string;
   month_totals: PeriodTotalsDto;
-  savings_balance_cents: number;
-  unallocated_balance_cents: number;
+  savings_balance_cents: ExactCents;
+  unallocated_balance_cents: ExactCents;
   last_7_days: DailyExpensePointDto[];
   active_budgets: BudgetSummaryDto[];
+  active_budgets_total_count?: number;
   recent_transactions: TransactionItemDto[];
   is_empty: boolean;
 }
@@ -262,6 +344,10 @@ export interface BudgetsView {
   today: string;
   savings_pool_id: string;
   unallocated_pool_id: string;
+  total_count?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
   budgets: BudgetDetailDto[];
 }
 
@@ -274,7 +360,32 @@ export interface CategoryItemDto {
 
 export interface CategoriesView {
   revision: number;
+  total_count?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
   categories: CategoryItemDto[];
+}
+
+export interface CategoryOptionsPageView {
+  revision: number;
+  total_count: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  items: CategoryItemDto[];
+  selected_items?: CategoryItemDto[];
+}
+
+export interface BudgetOptionsPageView {
+  revision: number;
+  today: string;
+  total_count: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  items: BudgetSummaryDto[];
+  selected_items?: BudgetSummaryDto[];
 }
 
 export interface RefundableExpenseOptionDto {
@@ -294,17 +405,25 @@ export interface QuickEntryMetaView {
   savings_pool_id: string;
   unallocated_pool_id: string;
   categories: CategoryItemDto[];
+  categories_total_count?: number;
+  categories_has_more?: boolean;
   budgets: BudgetSummaryDto[];
+  budgets_total_count?: number;
+  budgets_has_more?: boolean;
   refundable_expenses: RefundableExpenseOptionDto[];
+  missing_selected_category_ids?: string[];
+  missing_selected_budget_ids?: string[];
+  missing_selected_pool_ids?: string[];
+  selected_ids_truncated?: boolean;
 }
 
 export interface OverdraftWarningDto {
   budget_id: string;
   budget_name: string;
-  balance_before_cents: number;
-  deducted_amount_cents: number;
-  balance_after_cents: number;
-  overdraft_amount_cents: number;
+  balance_before_cents: ExactCents;
+  deducted_amount_cents: ExactCents;
+  balance_after_cents: ExactCents;
+  overdraft_amount_cents: ExactCents;
 }
 
 export interface PreparedMutationDto {
@@ -314,6 +433,16 @@ export interface PreparedMutationDto {
   requires_confirmation: boolean;
   warnings: OverdraftWarningDto[];
 }
+
+export type InteractiveSaveOutcomeDto =
+  | {
+      status: "committed";
+      result: CommitResult;
+    }
+  | {
+      status: "needs_confirmation";
+      prepared: PreparedMutationDto;
+    };
 
 export interface CommitResult {
   operation_id: string;
@@ -362,6 +491,8 @@ export interface UpdateBudgetRequest {
   amount_yuan: string;
   start_date: string;
   end_date: string;
+  unlink_out_of_range_expense_ids?: string[];
+  confirm_keep_out_of_range_expenses?: boolean;
   expected_revision?: number | null;
 }
 
@@ -370,9 +501,9 @@ export interface PoolSummaryDto {
   kind: string;
   budget_id: string | null;
   name: string;
-  balance_cents: number;
-  deficit_cents: number;
-  available_lot_cents: number;
+  balance_cents: ExactCents;
+  deficit_cents: ExactCents;
+  available_lot_cents: ExactCents;
   active_lot_count: number;
   is_archived: boolean;
 }
@@ -401,13 +532,29 @@ export interface TransferHistoryItemDto {
   can_recover: boolean;
 }
 
+export interface PoolOptionsPageView {
+  revision: number;
+  today: string;
+  total_count: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  items: PoolSummaryDto[];
+  selected_items?: PoolSummaryDto[];
+}
+
 export interface FundsView {
   revision: number;
   today: string;
   savings_pool_id: string;
   unallocated_pool_id: string;
-  savings_balance_cents: number;
-  unallocated_balance_cents: number;
+  savings_balance_cents: ExactCents;
+  unallocated_balance_cents: ExactCents;
+  singleton_pools?: PoolSummaryDto[];
+  pools_total_count?: number;
+  pools_limit?: number;
+  pools_offset?: number;
+  pools_has_more?: boolean;
   pools: PoolSummaryDto[];
   active_lots: FundLotViewDto[];
   recent_transfers: TransferHistoryItemDto[];
@@ -425,9 +572,9 @@ export interface SameOriginLegDto {
 export interface ReceivingShortfallDto {
   pool_id: string;
   pool_name: string;
-  consumed_amount_cents: number;
-  deficit_absorbed_amount_cents: number;
-  total_shortfall_cents: number;
+  consumed_amount_cents: ExactCents;
+  deficit_absorbed_amount_cents: ExactCents;
+  total_shortfall_cents: ExactCents;
 }
 
 export interface ReplacementCandidateDto {
@@ -458,15 +605,15 @@ export interface RecoveryPreviewDto {
   revision: number;
   target_pool_id: string;
   target_pool_name: string;
-  original_outflow_cents: number;
-  already_returned_to_target_cents: number;
-  outstanding_outflow_cents: number;
-  requested_amount_cents: number;
-  same_origin_available_total_cents: number;
-  same_origin_planned_total_cents: number;
-  shortfall_amount_cents: number;
-  max_replacement_available_cents: number;
-  max_recoverable_amount_cents: number;
+  original_outflow_cents: ExactCents;
+  already_returned_to_target_cents: ExactCents;
+  outstanding_outflow_cents: ExactCents;
+  requested_amount_cents: ExactCents;
+  same_origin_available_total_cents: ExactCents;
+  same_origin_planned_total_cents: ExactCents;
+  shortfall_amount_cents: ExactCents;
+  max_replacement_available_cents: ExactCents;
+  max_recoverable_amount_cents: ExactCents;
   is_feasible: boolean;
   requires_replacement_selection: boolean;
   same_origin_legs: SameOriginLegDto[];
@@ -508,29 +655,29 @@ export interface RecoverFundsRequest {
 export interface TrendPointDto {
   key: string;
   label: string;
-  gross_expense_cents: number;
-  retroactive_refund_cents: number;
-  net_expense_cents: number;
-  income_cents: number;
+  gross_expense_cents: ExactCents;
+  retroactive_refund_cents: ExactCents;
+  net_expense_cents: ExactCents;
+  income_cents: ExactCents;
 }
 
 export interface CategoryBreakdownItemDto {
   category_id: string | null;
   category_name: string;
-  gross_expense_cents: number;
-  retroactive_refunds_cents: number;
-  net_expense_cents: number;
+  gross_expense_cents: ExactCents;
+  retroactive_refunds_cents: ExactCents;
+  net_expense_cents: ExactCents;
   share_bps: number;
 }
 
 export interface MonthlySavingsPointDto {
   month: string;
   label: string;
-  opening_balance_cents: number;
-  inflow_cents: number;
-  outflow_cents: number;
-  net_change_cents: number;
-  closing_balance_cents: number;
+  opening_balance_cents: ExactCents;
+  inflow_cents: ExactCents;
+  outflow_cents: ExactCents;
+  net_change_cents: ExactCents;
+  closing_balance_cents: ExactCents;
 }
 
 export interface StatisticsView {
@@ -568,6 +715,10 @@ export interface MissedExpensesView {
   budget_name: string;
   start_date: string;
   end_date: string;
+  total_count: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
   items: MissedExpenseOptionDto[];
 }
 
@@ -593,6 +744,10 @@ export interface TrashGroupItemDto {
 export interface TrashView {
   revision: number;
   now: number;
+  total_count?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
   groups: TrashGroupItemDto[];
 }
 
@@ -601,6 +756,7 @@ export interface MutationImpactPreviewDto {
   bundled_refunds: TrashMemberSummaryDto[];
   recovery_previews: RecoveryPreviewDto[];
   overdraft_warnings: OverdraftWarningDto[];
+  invalid_linked_budgets?: InvalidLinkedBudgetDto[];
   requires_replacement_selection: boolean;
   is_feasible: boolean;
   blocking_reason: string | null;
@@ -660,6 +816,7 @@ export interface RestoreTrashGroupRequest {
   group_id: string;
   replacement_selections: PoolReplacementsRequest[];
   expected_revision: number | null;
+  unlink_deleted_budgets?: boolean;
 }
 
 export interface MaintenanceReportDto {
@@ -676,6 +833,7 @@ export interface RecurringRuleDto {
   cadence: RecurringCadence;
   execution_mode: RecurringExecutionMode;
   start_date: string;
+  schedule_effective_from?: string | null;
   next_due_date: string | null;
   category_id: string | null;
   category_name: string;
@@ -684,8 +842,37 @@ export interface RecurringRuleDto {
   note: string;
   is_enabled: boolean;
   pending_count: number;
+  skipped_before_window_start?: string | null;
+  skipped_before_window_end?: string | null;
+  skipped_before_window_count?: number;
+  rule_fingerprint?: string;
   created_at: number;
   updated_at: number;
+}
+
+export interface UpdateRecurringRulePreviewDto {
+  rule_id: string;
+  today: string;
+  default_effective_from: string | null;
+  next_due_date_future_only: string | null;
+  old_amount_cents: number;
+  new_amount_cents: number;
+  old_cadence: RecurringCadence;
+  new_cadence: RecurringCadence;
+  old_execution_mode: RecurringExecutionMode;
+  new_execution_mode: RecurringExecutionMode;
+  old_start_date: string;
+  new_start_date: string;
+  old_is_enabled: boolean;
+  new_is_enabled: boolean;
+  template_changed: boolean;
+  backfill_candidate_count: number;
+  backfill_total_amount_cents: ExactCents;
+  backfill_first_date: string | null;
+  backfill_last_date: string | null;
+  backfill_sample_dates: string[];
+  backfill_truncated_before_window_count: number;
+  preview_digest: string;
 }
 
 export interface RecurringOccurrenceDto {
@@ -702,6 +889,7 @@ export interface RecurringOccurrenceDto {
   budget_names: string[];
   note: string;
   attention_reason: string | null;
+  rule_fingerprint?: string;
   created_at: number;
 }
 
@@ -709,10 +897,23 @@ export interface RecurringView {
   revision: number;
   today: string;
   rules: RecurringRuleDto[];
+  rules_total_count?: number;
+  enabled_rules_count?: number;
+  rules_limit?: number;
+  rules_offset?: number;
+  rules_has_more?: boolean;
   pending_occurrences: RecurringOccurrenceDto[];
+  pending_total_count: number;
+  pending_limit: number;
+  pending_offset: number;
+  pending_has_more: boolean;
   recent_occurrences: RecurringOccurrenceDto[];
   categories: CategoryItemDto[];
+  categories_total_count?: number;
+  categories_has_more?: boolean;
   budgets: BudgetSummaryDto[];
+  budgets_total_count?: number;
+  budgets_has_more?: boolean;
 }
 
 export interface RecurringRuleRequest {
@@ -725,10 +926,19 @@ export interface RecurringRuleRequest {
   budget_ids: string[];
   note: string;
   is_enabled: boolean;
+  idempotency_key?: string | null;
 }
 
-export interface UpdateRecurringRuleRequest extends RecurringRuleRequest {
+export interface PreviewUpdateRecurringRuleRequest
+  extends Omit<RecurringRuleRequest, "idempotency_key"> {
   rule_id: string;
+}
+
+export interface UpdateRecurringRuleRequest
+  extends Omit<RecurringRuleRequest, "idempotency_key"> {
+  rule_id: string;
+  backfill_past_due?: boolean;
+  confirmed_preview_digest?: string | null;
 }
 
 export interface ReminderScheduleStatusDto {

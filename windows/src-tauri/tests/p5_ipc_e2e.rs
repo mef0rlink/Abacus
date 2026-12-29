@@ -219,6 +219,8 @@ fn p5_auto_archive_scenarios_d_e_trash_filter_stats_and_lock() {
             b_a_id.clone(),
             Some("2026-10-01".into()),
             Some("2026-10-05".into()),
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(missed.items.len(), 1);

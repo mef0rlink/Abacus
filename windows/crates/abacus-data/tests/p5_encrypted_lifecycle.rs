@@ -224,7 +224,7 @@ fn encrypted_scenarios_d_e_purge_zero_plaintext_and_statistics() {
 
         // Missed-period expense query returns tx-eb (2026-09-10)
         let missed = coord
-            .with_store(|s| s.query_missed_expenses_for_budget("b-a", None, None))
+            .with_store(|s| s.query_missed_expenses_for_budget("b-a", None, None, 30, 0))
             .unwrap();
         assert_eq!(missed.items.len(), 1);
         assert_eq!(missed.items[0].id, "tx-eb");
@@ -295,6 +295,7 @@ fn encrypted_scenarios_d_e_purge_zero_plaintext_and_statistics() {
                 &LedgerCommand::PurgeTrashGroup(PurgeTrashGroupInput {
                     operation_id: "op-purge-sec".into(),
                     group_id: "grp-sec".into(),
+                    evacuate_to_pool_id: None,
                     purged_at: FIXTURE_NOW + 3 + DEFAULT_TRASH_RETENTION_SECONDS,
                 }),
                 "k-purge-sec",
@@ -407,6 +408,8 @@ fn review_budget_purge_scrubs_history_and_archived_total_funded_and_pool_flag() 
                         name: "私密新预算名_882".into(),
                         amount: yuan("100.00"),
                         range: aug_range,
+                        unlink_out_of_range_expense_ids: vec![],
+                        confirm_keep_out_of_range_expenses: false,
                         recorded_at: FIXTURE_NOW - 39 * 86_400,
                     },
                     today: date("2026-08-10"),
@@ -472,6 +475,7 @@ fn review_budget_purge_scrubs_history_and_archived_total_funded_and_pool_flag() 
                     operation_id: "op-del-ba".into(),
                     group_id: "grp-ba".into(),
                     budget_id: "b-a".into(),
+                    evacuate_to_pool_id: None,
                     deleted_at: FIXTURE_NOW,
                 }),
                 "k-del-ba",
@@ -483,6 +487,7 @@ fn review_budget_purge_scrubs_history_and_archived_total_funded_and_pool_flag() 
                 &LedgerCommand::PurgeTrashGroup(PurgeTrashGroupInput {
                     operation_id: "op-purge-ba".into(),
                     group_id: "grp-ba".into(),
+                    evacuate_to_pool_id: None,
                     purged_at: FIXTURE_NOW + 1,
                 }),
                 "k-purge-ba",
@@ -605,6 +610,8 @@ fn w18_same_second_budget_changes_ordered_by_revision_desc_and_w30_plan_and_coun
                     name: "第一次修改".into(),
                     amount: yuan("120.00"),
                     range,
+                    unlink_out_of_range_expense_ids: vec![],
+                    confirm_keep_out_of_range_expenses: false,
                     recorded_at: FIXTURE_NOW,
                 },
                 today,
@@ -622,6 +629,8 @@ fn w18_same_second_budget_changes_ordered_by_revision_desc_and_w30_plan_and_coun
                     name: "第二次修改".into(),
                     amount: yuan("150.00"),
                     range,
+                    unlink_out_of_range_expense_ids: vec![],
+                    confirm_keep_out_of_range_expenses: false,
                     recorded_at: FIXTURE_NOW,
                 },
                 today,
@@ -881,6 +890,7 @@ fn randomized_sqlcipher_sequence_matches_full_recomputation() {
                         group_id: g.group_id.clone(),
                         today,
                         replacement_selections: BTreeMap::new(),
+                        unlink_deleted_budgets: false,
                         recorded_at: now,
                     })
                 }),

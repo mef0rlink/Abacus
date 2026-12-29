@@ -1,7 +1,109 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use abacus_core::application::ThemeMode;
+use serde::Serialize;
 use tauri::WebviewWindow;
+
+/// R29: Observable registration state for native Windows tray, global hotkey, and session-lock hooks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DesktopHooksStatus {
+    pub supported: bool,
+    pub tray_active: bool,
+    pub hotkey_active: bool,
+    pub session_lock_listener_active: bool,
+    pub tray_error: Option<String>,
+    pub hotkey_error: Option<String>,
+    pub session_lock_error: Option<String>,
+}
+
+/// R29: Never hide the main window when the tray icon is unavailable.
+pub fn should_minimize_to_tray_on_close(setting: bool, status: &DesktopHooksStatus) -> bool {
+    setting && status.tray_active
+}
+
+#[derive(Default)]
+struct DesktopHooksErrors {
+    tray_error: Option<String>,
+    hotkey_error: Option<String>,
+    session_lock_error: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct DesktopHooksRuntimeState {
+    pub(crate) supported: AtomicBool,
+    pub(crate) tray_active: AtomicBool,
+    pub(crate) hotkey_active: AtomicBool,
+    pub(crate) session_lock_listener_active: AtomicBool,
+    pub(crate) last_requested_hotkey: AtomicBool,
+    errors: Mutex<DesktopHooksErrors>,
+}
+
+impl DesktopHooksRuntimeState {
+    fn from_status(status: DesktopHooksStatus) -> Self {
+        Self {
+            supported: AtomicBool::new(status.supported),
+            tray_active: AtomicBool::new(status.tray_active),
+            hotkey_active: AtomicBool::new(status.hotkey_active),
+            session_lock_listener_active: AtomicBool::new(status.session_lock_listener_active),
+            last_requested_hotkey: AtomicBool::new(false),
+            errors: Mutex::new(DesktopHooksErrors {
+                tray_error: status.tray_error,
+                hotkey_error: status.hotkey_error,
+                session_lock_error: status.session_lock_error,
+            }),
+        }
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn set_tray_status(&self, active: bool, err: Option<String>) {
+        self.tray_active.store(active, Ordering::Release);
+        if let Ok(mut g) = self.errors.lock() {
+            g.tray_error = err;
+        }
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn set_hotkey_status(&self, active: bool, err: Option<String>) {
+        self.hotkey_active.store(active, Ordering::Release);
+        if let Ok(mut g) = self.errors.lock() {
+            g.hotkey_error = err;
+        }
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn set_session_lock_status(&self, active: bool, err: Option<String>) {
+        self.session_lock_listener_active
+            .store(active, Ordering::Release);
+        if let Ok(mut g) = self.errors.lock() {
+            g.session_lock_error = err;
+        }
+    }
+
+    fn snapshot(&self) -> DesktopHooksStatus {
+        let (tray_error, hotkey_error, session_lock_error) = self
+            .errors
+            .lock()
+            .map(|g| {
+                (
+                    g.tray_error.clone(),
+                    g.hotkey_error.clone(),
+                    g.session_lock_error.clone(),
+                )
+            })
+            .unwrap_or_default();
+        DesktopHooksStatus {
+            supported: self.supported.load(Ordering::Acquire),
+            tray_active: self.tray_active.load(Ordering::Acquire),
+            hotkey_active: self.hotkey_active.load(Ordering::Acquire),
+            session_lock_listener_active: self.session_lock_listener_active.load(Ordering::Acquire),
+            tray_error,
+            hotkey_error,
+            session_lock_error,
+        }
+    }
+}
 
 /// Callbacks invoked by the unified Win32 desktop hooks window (zero-polling `GetMessageW` loop).
 pub struct DesktopHookCallbacks {
@@ -99,10 +201,34 @@ impl Drop for SingleInstanceGuard {
 pub struct DesktopHooksHandle {
     #[cfg(target_os = "windows")]
     hwnd: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+    state: Arc<DesktopHooksRuntimeState>,
 }
 
 impl DesktopHooksHandle {
+    pub fn new_with_status(status: DesktopHooksStatus) -> Self {
+        Self {
+            #[cfg(target_os = "windows")]
+            hwnd: Arc::new(std::sync::atomic::AtomicIsize::new(0)),
+            state: Arc::new(DesktopHooksRuntimeState::from_status(status)),
+        }
+    }
+
+    pub fn status(&self) -> DesktopHooksStatus {
+        self.state.snapshot()
+    }
+
+    pub fn is_tray_active(&self) -> bool {
+        self.state.tray_active.load(Ordering::Acquire)
+    }
+
+    pub fn last_requested_hotkey(&self) -> bool {
+        self.state.last_requested_hotkey.load(Ordering::Acquire)
+    }
+
     pub fn set_hotkey_enabled(&self, enabled: bool) {
+        self.state
+            .last_requested_hotkey
+            .store(enabled, Ordering::Release);
         #[cfg(target_os = "windows")]
         {
             use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -118,10 +244,6 @@ impl DesktopHooksHandle {
                     );
                 }
             }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = enabled;
         }
     }
 
@@ -204,7 +326,9 @@ mod windows_impl {
 
     use abacus_core::application::ThemeMode;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Foundation::{
+        GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    };
     use windows::Win32::System::RemoteDesktop::{
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
@@ -225,7 +349,7 @@ mod windows_impl {
         WS_OVERLAPPED, WTS_SESSION_LOCK,
     };
 
-    use super::{DesktopHookCallbacks, DesktopHooksHandle};
+    use super::{DesktopHookCallbacks, DesktopHooksHandle, DesktopHooksRuntimeState};
     use crate::theme_icons::theme_tray_png_bytes;
 
     pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -242,6 +366,7 @@ mod windows_impl {
     const CMD_EXIT: usize = 1004;
 
     static CALLBACKS: OnceLock<Arc<DesktopHookCallbacks>> = OnceLock::new();
+    static HOOK_STATE: OnceLock<Arc<DesktopHooksRuntimeState>> = OnceLock::new();
 
     unsafe fn create_hicon_from_png(theme: ThemeMode) -> HICON {
         let bytes = theme_tray_png_bytes(theme);
@@ -343,7 +468,18 @@ mod windows_impl {
                 };
                 let hicon = create_hicon_from_png(theme);
                 let nid = build_notify_data(hwnd, hicon);
-                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                let ok = Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
+                    || Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+                if let Some(st) = HOOK_STATE.get() {
+                    if ok {
+                        st.set_tray_status(true, None);
+                    } else {
+                        st.set_tray_status(
+                            false,
+                            Some("系统托盘图标更新或重新注册失败".to_owned()),
+                        );
+                    }
+                }
                 if !hicon.is_invalid() {
                     let _ = DestroyIcon(hicon);
                 }
@@ -353,12 +489,25 @@ mod windows_impl {
                 let enable = wparam.0 != 0;
                 let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
                 if enable {
-                    let _ = RegisterHotKey(
+                    let res = RegisterHotKey(
                         Some(hwnd),
                         HOTKEY_ID,
                         MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
                         VK_K,
                     );
+                    if let Some(st) = HOOK_STATE.get() {
+                        match res {
+                            Ok(()) => st.set_hotkey_status(true, None),
+                            Err(e) => st.set_hotkey_status(
+                                false,
+                                Some(format!(
+                                    "全局热键 Alt+Shift+K 注册失败（可能被其他程序占用）：{e}"
+                                )),
+                            ),
+                        }
+                    }
+                } else if let Some(st) = HOOK_STATE.get() {
+                    st.set_hotkey_status(false, None);
                 }
                 LRESULT(0)
             }
@@ -366,6 +515,11 @@ mod windows_impl {
                 let nid = build_notify_data(hwnd, HICON::default());
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                 let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+                if let Some(st) = HOOK_STATE.get() {
+                    st.set_tray_status(false, None);
+                    st.set_hotkey_status(false, None);
+                    st.set_session_lock_status(false, None);
+                }
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
@@ -383,6 +537,18 @@ mod windows_impl {
         callbacks: DesktopHookCallbacks,
     ) -> DesktopHooksHandle {
         let _ = CALLBACKS.set(Arc::new(callbacks));
+        let state = Arc::new(DesktopHooksRuntimeState::default());
+        state.supported.store(true, Ordering::Release);
+        state
+            .last_requested_hotkey
+            .store(initial_hotkey_enabled, Ordering::Release);
+        let shared_state = HOOK_STATE.get_or_init(|| Arc::clone(&state)).clone();
+        shared_state.supported.store(true, Ordering::Release);
+        shared_state
+            .last_requested_hotkey
+            .store(initial_hotkey_enabled, Ordering::Release);
+        let state_writer = Arc::clone(&shared_state);
+
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
         let hwnd_writer = Arc::clone(&hwnd_slot);
 
@@ -396,8 +562,15 @@ mod windows_impl {
                     lpszClassName: class_name,
                     ..Default::default()
                 };
-                let _ = RegisterClassW(&wc);
-                let Ok(hwnd) = CreateWindowExW(
+                let atom = RegisterClassW(&wc);
+                if atom == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                    let msg = format!("注册桌面钩子窗口类失败：{:?}", GetLastError());
+                    state_writer.set_tray_status(false, Some(msg.clone()));
+                    state_writer.set_hotkey_status(false, Some(msg.clone()));
+                    state_writer.set_session_lock_status(false, Some(msg));
+                    return;
+                }
+                let hwnd = match CreateWindowExW(
                     WINDOW_EX_STYLE::default(),
                     class_name,
                     class_name,
@@ -410,27 +583,57 @@ mod windows_impl {
                     None,
                     None,
                     None,
-                ) else {
-                    return;
+                ) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let msg = format!("创建桌面钩子窗口失败：{e}");
+                        state_writer.set_tray_status(false, Some(msg.clone()));
+                        state_writer.set_hotkey_status(false, Some(msg.clone()));
+                        state_writer.set_session_lock_status(false, Some(msg));
+                        return;
+                    }
                 };
                 hwnd_writer.store(hwnd.0 as isize, Ordering::Release);
 
-                let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+                match WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) {
+                    Ok(()) => state_writer.set_session_lock_status(true, None),
+                    Err(e) => state_writer
+                        .set_session_lock_status(false, Some(format!("系统锁屏通知注册失败：{e}"))),
+                }
 
                 let hicon = create_hicon_from_png(initial_theme);
                 let nid = build_notify_data(hwnd, hicon);
-                let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+                if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                    state_writer.set_tray_status(true, None);
+                } else {
+                    state_writer.set_tray_status(
+                        false,
+                        Some("系统托盘图标注册失败，关闭主窗口将直接退出应用".to_owned()),
+                    );
+                }
                 if !hicon.is_invalid() {
                     let _ = DestroyIcon(hicon);
                 }
 
-                if initial_hotkey_enabled {
-                    let _ = RegisterHotKey(
+                // R30: Read the latest requested hotkey flag after publishing `hwnd` so an early
+                // auto-unlock toggle before `CreateWindowExW` completes is never lost.
+                if state_writer.last_requested_hotkey.load(Ordering::Acquire) {
+                    match RegisterHotKey(
                         Some(hwnd),
                         HOTKEY_ID,
                         MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
                         VK_K,
-                    );
+                    ) {
+                        Ok(()) => state_writer.set_hotkey_status(true, None),
+                        Err(e) => state_writer.set_hotkey_status(
+                            false,
+                            Some(format!(
+                                "全局热键 Alt+Shift+K 注册失败（可能被其他程序占用）：{e}"
+                            )),
+                        ),
+                    }
+                } else {
+                    state_writer.set_hotkey_status(false, None);
                 }
 
                 let mut msg = MSG::default();
@@ -440,7 +643,10 @@ mod windows_impl {
                 }
             });
 
-        DesktopHooksHandle { hwnd: hwnd_slot }
+        DesktopHooksHandle {
+            hwnd: hwnd_slot,
+            state: shared_state,
+        }
     }
 }
 

@@ -26,14 +26,16 @@ jobs:
       - name: Build and verify Windows release
         shell: pwsh
         working-directory: windows
-        run: ./scripts/build-windows.ps1
+        run: ./scripts/build-windows.ps1 -OutDir "target/release/dist-windows/${{ github.sha }}"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: abacus-windows-x64
+          name: abacus-windows-x64-${{ github.sha }}
           path: |
-            windows/target/release/dist-windows/Abacus-Setup-x64.exe
-            windows/target/release/dist-windows/Abacus-Portable-x64.zip
-            windows/target/release/dist-windows/checksums.txt
+            windows/target/release/dist-windows/${{ github.sha }}/Abacus-Setup-x64.exe
+            windows/target/release/dist-windows/${{ github.sha }}/Abacus-Portable-x64.zip
+            windows/target/release/dist-windows/${{ github.sha }}/checksums.txt
+            windows/target/release/dist-windows/${{ github.sha }}/release-manifest.json
+            windows/target/release/dist-windows/${{ github.sha }}/installed-manifest.json
           if-no-files-found: error

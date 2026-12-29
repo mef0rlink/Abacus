@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 
+import { BoundedBudgetSelect, BoundedCategorySelect } from "../components/OptionPickers";
 import { IconEdit, IconSearch, IconTrash } from "../components/SvgIcons";
 import { ipc } from "../ipc/client";
 import type {
@@ -12,7 +13,6 @@ import type {
 } from "../ipc/types";
 import { emptyLedgerFilter, sameLedgerFilter } from "../state/store";
 import {
-  formatBudgetStatusLabel,
   formatKindLabel,
   formatYuan,
   UNCATEGORIZED_FILTER_KEY,
@@ -55,7 +55,11 @@ export function LedgerPage({
   onStartDelete,
 }: LedgerPageProps) {
   const [categories, setCategories] = useState<CategoryItemDto[]>([]);
+  const [categoriesTotal, setCategoriesTotal] = useState(0);
+  const [categoriesHasMore, setCategoriesHasMore] = useState(false);
   const [budgets, setBudgets] = useState<BudgetSummaryDto[]>([]);
+  const [budgetsTotal, setBudgetsTotal] = useState(0);
+  const [budgetsHasMore, setBudgetsHasMore] = useState(false);
   const [keywordDraft, setKeywordDraft] = useState(filter.keyword ?? "");
 
   useEffect(() => {
@@ -64,12 +68,21 @@ export function LedgerPage({
 
   useEffect(() => {
     let active = true;
+    const selCat =
+      filter.category_id && filter.category_id !== UNCATEGORIZED_FILTER_KEY
+        ? filter.category_id
+        : null;
+    const selBudgets = filter.budget_id ? [filter.budget_id] : [];
     ipc
-      .getQuickEntryMeta()
+      .getQuickEntryMeta(null, selCat, selBudgets, [])
       .then((res) => {
         if (!active) return;
         setCategories(res.categories);
+        setCategoriesTotal(res.categories_total_count ?? res.categories.length);
+        setCategoriesHasMore(res.categories_has_more ?? false);
         setBudgets(res.budgets);
+        setBudgetsTotal(res.budgets_total_count ?? res.budgets.length);
+        setBudgetsHasMore(res.budgets_has_more ?? false);
       })
       .catch(() => {
         // Non-fatal: filter selects fall back to currently loaded options
@@ -162,37 +175,28 @@ export function LedgerPage({
             patchFilter({ end_date: (e.currentTarget as HTMLInputElement).value || null })
           }
         />
-        <select
-          class="input input-compact"
-          aria-label="按分类筛选"
+        <BoundedCategorySelect
+          className="input input-compact"
+          ariaLabel="按分类筛选"
           value={filter.category_id ?? ""}
-          onChange={(e) =>
-            patchFilter({ category_id: (e.currentTarget as HTMLSelectElement).value || null })
-          }
-        >
-          <option value="">全部分类</option>
-          <option value={UNCATEGORIZED_FILTER_KEY}>未分类</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        <select
-          class="input input-compact"
-          aria-label="按预算筛选"
+          onChange={(val) => patchFilter({ category_id: val || null })}
+          initialItems={categories}
+          initialTotalCount={categoriesTotal}
+          initialHasMore={categoriesHasMore}
+          emptyOptionLabel="全部分类"
+          extraOption={{ value: UNCATEGORIZED_FILTER_KEY, label: "未分类" }}
+        />
+        <BoundedBudgetSelect
+          className="input input-compact"
+          ariaLabel="按预算筛选"
           value={filter.budget_id ?? ""}
-          onChange={(e) =>
-            patchFilter({ budget_id: (e.currentTarget as HTMLSelectElement).value || null })
-          }
-        >
-          <option value="">全部预算</option>
-          {budgets.map((b) => (
-            <option key={b.id} value={b.id}>
-              {`${b.name}（${b.start_date}~${b.end_date} · ${formatBudgetStatusLabel(b.status)}）`}
-            </option>
-          ))}
-        </select>
+          onChange={(val) => patchFilter({ budget_id: val || null })}
+          initialItems={budgets}
+          initialTotalCount={budgetsTotal}
+          initialHasMore={budgetsHasMore}
+          includeArchived={true}
+          emptyOptionLabel="全部预算"
+        />
         <div class="ledger-search-wrap">
           <IconSearch className="icon-sm ledger-search-icon" />
           <input
@@ -246,7 +250,22 @@ export function LedgerPage({
             </div>
           )
         ) : data.items.length === 0 ? (
-          <div class="empty-inline">暂无符合条件的账目记录。</div>
+          data.total_count > 0 && data.offset > 0 ? (
+            <div class="empty-inline">
+              <div class="muted-text">{`当前页已超出记录范围（共 ${data.total_count} 笔）。`}</div>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                onClick={() =>
+                  onPageChange(Math.floor((data.total_count - 1) / data.limit) * data.limit)
+                }
+              >
+                返回上一页
+              </button>
+            </div>
+          ) : (
+            <div class="empty-inline">暂无符合条件的账目记录。</div>
+          )
         ) : (
           <>
             <div class="tx-list">
@@ -264,7 +283,12 @@ export function LedgerPage({
                       <span>{tx.accounting_date}</span>
                       {tx.linked_budgets.length > 0 && (
                         <span>
-                          {`关联预算：${tx.linked_budgets.map((b) => `${b.budget_name}(-${formatYuan(b.deducted_amount_cents)})`).join("、")}`}
+                          {`关联预算：${tx.linked_budgets
+                            .map(
+                              (b) =>
+                                `${b.budget_name}${b.is_deleted ? "（已失效）" : ""}(-${formatYuan(b.deducted_amount_cents)})`,
+                            )
+                            .join("、")}`}
                         </span>
                       )}
                       {tx.income_allocations.length > 0 && (

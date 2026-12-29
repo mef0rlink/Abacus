@@ -22,7 +22,8 @@ use crate::error::DataError;
 use crate::storage::database::{SqlCipherDatabase, SqlCipherKeyMode};
 use crate::storage::generation::GenerationFaultPoint;
 use crate::storage::grdb_interop::{
-    detect_schema_dialect, export_windows_to_grdb_encrypted, validate_grdb_database, SchemaDialect,
+    detect_schema_dialect, export_windows_to_grdb_encrypted, inspect_grdb_import_warnings,
+    validate_grdb_database, SchemaDialect,
 };
 use crate::storage::schema::SCHEMA_VERSION;
 use crate::storage::security_settings_store::{json_number_to_i64, APPLE_REFERENCE_EPOCH_OFFSET};
@@ -67,6 +68,7 @@ struct ManifestWire {
 
 pub struct PreparedBackup {
     pub summary: BackupSummary,
+    pub import_warnings: Vec<String>,
     pub directory: PathBuf,
     pub database_file: PathBuf,
     pub key_mode: SqlCipherKeyMode,
@@ -383,9 +385,15 @@ impl EncryptedBackupService {
                 return Err(invalid_backup("备份数据库结构摘要校验失败"));
             }
 
-            let actual = match detect_schema_dialect(db.connection())? {
-                SchemaDialect::GrdbV5 => validate_grdb_database(&db)?,
-                SchemaDialect::WindowsV5 => validate_windows_database(&db, created_at)?,
+            let (actual, import_warnings) = match detect_schema_dialect(db.connection())? {
+                SchemaDialect::GrdbV5 => {
+                    let sum = validate_grdb_database(&db)?;
+                    let warnings = inspect_grdb_import_warnings(&db)?;
+                    (sum, warnings)
+                }
+                SchemaDialect::WindowsV5 => {
+                    (validate_windows_database(&db, created_at)?, Vec::new())
+                }
             };
             drop(db);
 
@@ -408,6 +416,7 @@ impl EncryptedBackupService {
 
             Ok(PreparedBackup {
                 summary,
+                import_warnings,
                 directory: work_dir.clone(),
                 database_file: db_file,
                 key_mode: SqlCipherKeyMode::HexPassphrase,
@@ -557,21 +566,38 @@ impl BackupRetention {
     }
 
     pub fn items_to_delete_safety<T: Clone>(entries: &[(T, String)], max_keep: usize) -> Vec<T> {
+        Self::items_to_delete_safety_excluding(entries, max_keep, None)
+    }
+
+    /// Selects outdated safety backups for removal while unconditionally keeping
+    /// `protected_file_name` (e.g., the safety backup created for the current restore),
+    /// even when the system clock was rolled back or shares a timestamp (N1).
+    pub fn items_to_delete_safety_excluding<T: Clone>(
+        entries: &[(T, String)],
+        max_keep: usize,
+        protected_file_name: Option<&str>,
+    ) -> Vec<T> {
         let keep_limit = max_keep.max(1);
-        let mut parsed: Vec<(i64, String, T)> = entries
-            .iter()
-            .filter_map(|(handle, name)| {
-                parse_backup_timestamp(name, SAFETY_PREFIX)
-                    .map(|ts| (ts, name.clone(), handle.clone()))
-            })
-            .collect();
-        parsed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        if parsed.len() <= keep_limit {
+        let mut protected_count = 0usize;
+        let mut non_protected: Vec<(i64, String, T)> = Vec::new();
+        for (handle, name) in entries {
+            let Some(ts) = parse_backup_timestamp(name, SAFETY_PREFIX) else {
+                continue;
+            };
+            if protected_file_name.is_some_and(|p| p == name) {
+                protected_count += 1;
+            } else {
+                non_protected.push((ts, name.clone(), handle.clone()));
+            }
+        }
+        non_protected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let remaining_slots = keep_limit.saturating_sub(protected_count);
+        if non_protected.len() <= remaining_slots {
             return Vec::new();
         }
-        parsed
+        non_protected
             .into_iter()
-            .skip(keep_limit)
+            .skip(remaining_slots)
             .map(|(_, _, h)| h)
             .collect()
     }
@@ -602,6 +628,14 @@ impl BackupRetention {
     }
 
     pub fn prune_safety_backups(dir: &Path, max_keep: usize) -> usize {
+        Self::prune_safety_backups_keeping(dir, max_keep, None)
+    }
+
+    pub fn prune_safety_backups_keeping(
+        dir: &Path,
+        max_keep: usize,
+        protected_file_name: Option<&str>,
+    ) -> usize {
         let Ok(read_dir) = fs::read_dir(dir) else {
             return 0;
         };
@@ -618,7 +652,14 @@ impl BackupRetention {
             })
             .collect();
         let mut deleted = 0usize;
-        for victim in Self::items_to_delete_safety(&entries, max_keep) {
+        for victim in
+            Self::items_to_delete_safety_excluding(&entries, max_keep, protected_file_name)
+        {
+            if protected_file_name
+                .is_some_and(|p| victim.file_name().and_then(|s| s.to_str()) == Some(p))
+            {
+                continue;
+            }
             if fs::remove_file(victim).is_ok() {
                 deleted += 1;
             }

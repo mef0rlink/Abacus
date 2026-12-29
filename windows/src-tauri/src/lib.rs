@@ -6,7 +6,7 @@ pub mod theme_icons;
 pub mod windows_hooks;
 
 use composition::AppComposition;
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Manager, WindowEvent};
 
 pub fn run() {
     // W08: Panic-free initialization with zero disk I/O before window creation.
@@ -24,7 +24,8 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     let state = window.state::<AppComposition>();
-                    if state.cached_settings().minimize_to_tray_on_close {
+                    // R29: Only hide to tray when the tray icon is actually registered and active.
+                    if state.should_minimize_to_tray_on_close() {
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -34,7 +35,8 @@ pub fn run() {
         .setup(|app| {
             let state = app.state::<AppComposition>();
             let initial_theme = state.cached_theme();
-            let initial_hotkey = state.cached_settings().global_hotkey_enabled;
+            // R30: Do not register global hotkey while locked with unsynced preferences.
+            let initial_hotkey = state.effective_hotkey_enabled();
 
             if let Some(win) = app.get_webview_window("main") {
                 windows_hooks::apply_content_protection(&win, true);
@@ -55,13 +57,7 @@ pub fn run() {
                 windows_hooks::DesktopHookCallbacks {
                     on_session_lock: Box::new(move || {
                         let st = h_lock.state::<AppComposition>();
-                        let _ = st.handle_system_session_lock();
-                        for label in ["main", quick_entry_window::QUICK_ENTRY_WINDOW_LABEL] {
-                            if let Some(win) = h_lock.get_webview_window(label) {
-                                windows_hooks::apply_content_protection(&win, true);
-                            }
-                        }
-                        let _ = h_lock.emit("abacus://session-locked", ());
+                        let _ = commands::lock_session_and_broadcast(&h_lock, &st, true);
                     }),
                     on_show_main: Box::new(move || {
                         if let Some(win) = h_show.get_webview_window("main") {
@@ -80,13 +76,7 @@ pub fn run() {
                     }),
                     on_manual_lock: Box::new(move || {
                         let st = h_manual_lock.state::<AppComposition>();
-                        let _ = st.lock_session();
-                        for label in ["main", quick_entry_window::QUICK_ENTRY_WINDOW_LABEL] {
-                            if let Some(win) = h_manual_lock.get_webview_window(label) {
-                                windows_hooks::apply_content_protection(&win, true);
-                            }
-                        }
-                        let _ = h_manual_lock.emit("abacus://session-locked", ());
+                        let _ = commands::lock_session_and_broadcast(&h_manual_lock, &st, false);
                     }),
                     on_exit: Box::new(move || {
                         let st = h_exit.state::<AppComposition>();
@@ -110,10 +100,14 @@ pub fn run() {
             commands::get_budget_changes,
             commands::get_statistics_view,
             commands::get_missed_expenses_for_budget,
+            commands::preview_update_budget,
             commands::get_trash_view,
             commands::get_categories_view,
+            commands::get_category_options,
+            commands::get_budget_options,
             commands::get_quick_entry_meta,
             commands::get_funds_view,
+            commands::get_pool_options,
             commands::preview_fund_recovery,
             commands::preview_extend_budget,
             commands::preview_expense_retroactive,
@@ -131,8 +125,10 @@ pub fn run() {
             commands::prepare_archive_budget,
             commands::prepare_extend_budget,
             commands::prepare_attach_expenses_to_budget,
+            commands::preview_soft_delete_budget,
             commands::prepare_soft_delete_budget,
             commands::prepare_restore_trash_group,
+            commands::preview_purge_trash_group,
             commands::prepare_purge_trash_group,
             commands::prepare_create_category,
             commands::prepare_rename_category,
@@ -140,6 +136,16 @@ pub fn run() {
             commands::prepare_transfer_funds,
             commands::prepare_recover_funds,
             commands::commit_plan,
+            commands::save_expense,
+            commands::save_expense_retroactive,
+            commands::save_income,
+            commands::save_refund,
+            commands::save_create_budget,
+            commands::save_update_budget,
+            commands::save_transfer_funds,
+            commands::save_create_category,
+            commands::save_rename_category,
+            commands::save_delete_category,
             commands::generate_onboarding_recovery_key,
             commands::complete_onboarding,
             commands::unlock_with_password,
@@ -163,7 +169,9 @@ pub fn run() {
             commands::pick_save_backup_file,
             commands::pick_save_csv_file,
             commands::get_recurring_view,
+            commands::catchup_recurring_rule_history,
             commands::create_recurring_rule,
+            commands::preview_update_recurring_rule,
             commands::update_recurring_rule,
             commands::toggle_recurring_rule,
             commands::delete_recurring_rule,

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use abacus_core::application::{
     compute_next_reminder, due_reminders_now, ReminderKind, SecuritySettings, DAILY_REMINDER_BODY,
     DAILY_REMINDER_TITLE, EMPTY_DAY_REMINDER_BODY, EMPTY_DAY_REMINDER_TITLE,
@@ -24,6 +26,10 @@ fn imp001_monthly_short_month_clamping_preserves_configured_day() {
         category_id: None,
         budget_ids: vec![],
         note: "房租".to_owned(),
+        paused_intervals: vec![],
+        schedule_effective_from: None,
+        history_segments: vec![],
+        pending_snapshots: BTreeMap::new(),
     };
     validate_recurring_rule("房租", &tpl).unwrap();
 
@@ -73,6 +79,10 @@ fn daily_weekly_due_dates_and_validation() {
         category_id: None,
         budget_ids: vec![],
         note: "早餐".to_owned(),
+        paused_intervals: vec![],
+        schedule_effective_from: None,
+        history_segments: vec![],
+        pending_snapshots: BTreeMap::new(),
     };
     let dates = due_dates_in_range(
         &daily,
@@ -92,6 +102,10 @@ fn daily_weekly_due_dates_and_validation() {
         category_id: None,
         budget_ids: vec![],
         note: String::new(),
+        paused_intervals: vec![],
+        schedule_effective_from: None,
+        history_segments: vec![],
+        pending_snapshots: BTreeMap::new(),
     };
     let w_dates = due_dates_in_range(
         &weekly,

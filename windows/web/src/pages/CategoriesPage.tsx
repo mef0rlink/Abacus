@@ -1,28 +1,35 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { ListPaginationBar } from "../components/ListPaginationBar";
 import { formatIpcError, ipc } from "../ipc/client";
 import type { CategoriesView, CategoryItemDto } from "../ipc/types";
 import { useEscapeLayer } from "../utils/escStack";
 import { generateIdempotencyKey } from "../utils/format";
-import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
+import { RetryIntentCache, submitSingleStepWithRetry } from "../utils/retryIntent";
 
 interface CategoriesPageProps {
   data: CategoriesView | null;
+  keyword?: string;
   loading: boolean;
   error: string | null;
+  onQueryChange?: (keyword: string, offset: number) => void;
   onRefresh: () => Promise<void>;
 }
 
 export function CategoriesPage({
   data,
+  keyword = "",
   loading,
   error,
+  onQueryChange,
   onRefresh,
 }: CategoriesPageProps) {
   const [newName, setNewName] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingBaseRevision, setEditingBaseRevision] = useState<number | null>(null);
   const [editingName, setEditingName] = useState("");
   const [deletingTarget, setDeletingTarget] = useState<CategoryItemDto | null>(null);
+  const [deletingBaseRevision, setDeletingBaseRevision] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
@@ -38,12 +45,14 @@ export function CategoriesPage({
   useEscapeLayer(deletingTarget !== null, () => {
     if (!submitting) {
       setDeletingTarget(null);
+      setDeletingBaseRevision(null);
     }
   });
 
   useEscapeLayer(editingId !== null && deletingTarget === null, () => {
     if (!submitting) {
       setEditingId(null);
+      setEditingBaseRevision(null);
       setEditingName("");
     }
   });
@@ -54,11 +63,11 @@ export function CategoriesPage({
     setActionError(null);
     setSubmitting(true);
     try {
-      await submitWithRetry({
+      await submitSingleStepWithRetry({
         cache: retryCacheRef.current,
         signature: `cat-create:${newName.trim()}`,
         makeIdempotencyKey: () => generateIdempotencyKey("cat-create"),
-        prepare: () => ipc.prepareCreateCategory(newName),
+        execute: (key) => ipc.saveCreateCategory(newName, key),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
@@ -82,12 +91,14 @@ export function CategoriesPage({
     setActionError(null);
     setSubmitting(true);
     try {
-      const baseRev = data?.revision ?? null;
-      await submitWithRetry({
+      const baseRev = editingBaseRevision;
+      await submitSingleStepWithRetry({
         cache: retryCacheRef.current,
         signature: `cat-rename:${categoryId}:${editingName.trim()}:${baseRev ?? ""}`,
         makeIdempotencyKey: () => generateIdempotencyKey("cat-rename"),
-        prepare: () => ipc.prepareRenameCategory(categoryId, editingName, baseRev),
+        expectedRevision: baseRev,
+        execute: (key, expectedRevision) =>
+          ipc.saveRenameCategory(categoryId, editingName, expectedRevision, key),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
@@ -95,6 +106,7 @@ export function CategoriesPage({
       });
       if (!mountedRef.current) return;
       setEditingId(null);
+      setEditingBaseRevision(null);
       setEditingName("");
       await onRefresh();
     } catch (err) {
@@ -112,12 +124,14 @@ export function CategoriesPage({
     setActionError(null);
     setSubmitting(true);
     try {
-      const baseRev = data?.revision ?? null;
-      await submitWithRetry({
+      const baseRev = deletingBaseRevision;
+      await submitSingleStepWithRetry({
         cache: retryCacheRef.current,
         signature: `cat-delete:${categoryId}:${baseRev ?? ""}`,
         makeIdempotencyKey: () => generateIdempotencyKey("cat-delete"),
-        prepare: () => ipc.prepareDeleteCategory(categoryId, baseRev),
+        expectedRevision: baseRev,
+        execute: (key, expectedRevision) =>
+          ipc.saveDeleteCategory(categoryId, expectedRevision, key),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
@@ -125,6 +139,7 @@ export function CategoriesPage({
       });
       if (!mountedRef.current) return;
       setDeletingTarget(null);
+      setDeletingBaseRevision(null);
       await onRefresh();
     } catch (err) {
       if (!mountedRef.current) return;
@@ -166,6 +181,21 @@ export function CategoriesPage({
       </form>
 
       <div class="panel">
+        {onQueryChange && (
+          <div class="option-picker-bar">
+            <input
+              type="text"
+              class="input input-compact option-picker-search"
+              aria-label="搜索分类"
+              placeholder="按名称搜索分类"
+              value={keyword}
+              onInput={(e) => onQueryChange((e.currentTarget as HTMLInputElement).value, 0)}
+            />
+            <span class="hint-text">
+              {`共 ${data?.total_count ?? data?.categories.length ?? 0} 个`}
+            </span>
+          </div>
+        )}
         {loading && !data ? (
           <div class="empty-inline">正在加载分类…</div>
         ) : !data || data.categories.length === 0 ? (
@@ -198,7 +228,10 @@ export function CategoriesPage({
                         type="button"
                         class="btn btn-secondary btn-sm"
                         disabled={submitting}
-                        onClick={() => setEditingId(null)}
+                        onClick={() => {
+                          setEditingId(null);
+                          setEditingBaseRevision(null);
+                        }}
                       >
                         取消
                       </button>
@@ -219,6 +252,7 @@ export function CategoriesPage({
                           disabled={submitting}
                           onClick={() => {
                             setEditingId(cat.id);
+                            setEditingBaseRevision(data?.revision ?? null);
                             setEditingName(cat.name);
                             setActionError(null);
                           }}
@@ -231,6 +265,7 @@ export function CategoriesPage({
                           disabled={submitting}
                           onClick={() => {
                             setDeletingTarget(cat);
+                            setDeletingBaseRevision(data?.revision ?? null);
                             setActionError(null);
                           }}
                         >
@@ -243,6 +278,18 @@ export function CategoriesPage({
               );
             })}
           </div>
+        )}
+        {data && onQueryChange && (
+          <ListPaginationBar
+            totalCount={data.total_count ?? data.categories.length}
+            itemCount={data.categories.length}
+            limit={data.limit ?? 50}
+            offset={data.offset ?? 0}
+            hasMore={data.has_more ?? false}
+            unit="个"
+            disabled={loading || submitting}
+            onPageChange={(nextOffset) => onQueryChange(keyword, nextOffset)}
+          />
         )}
       </div>
 
@@ -260,7 +307,10 @@ export function CategoriesPage({
                 type="button"
                 class="btn btn-secondary"
                 disabled={submitting}
-                onClick={() => setDeletingTarget(null)}
+                onClick={() => {
+                  setDeletingTarget(null);
+                  setDeletingBaseRevision(null);
+                }}
               >
                 取消
               </button>

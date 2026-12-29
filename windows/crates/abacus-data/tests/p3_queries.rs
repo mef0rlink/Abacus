@@ -134,6 +134,8 @@ fn queries_overview_pagination_retroactive_refund_budgets_categories_and_theme()
                         LedgerDate::parse("2026-09-25").unwrap(),
                     )
                     .unwrap(),
+                    unlink_out_of_range_expense_ids: vec![],
+                    confirm_keep_out_of_range_expenses: false,
                     recorded_at: 1_040,
                 },
                 today,

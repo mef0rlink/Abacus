@@ -52,11 +52,13 @@ describe("theme, motion, CSP, layout, and IMP-003 contracts", () => {
 
   it("implements IMP-003 high-visibility budget selection labels and checkmarks", () => {
     const quickEntry = readSrc("components/QuickEntryModal.tsx");
-    expect(quickEntry).toContain("budget-check-card-selected");
-    expect(quickEntry).toContain("check-box-checked");
-    expect(quickEntry).toContain('"已关联"');
-    expect(quickEntry).toContain('"未关联"');
-    expect(quickEntry).toContain("IconCheck");
+    expect(quickEntry).toContain("BoundedBudgetMultiSelect");
+    const optionPickers = readSrc("components/OptionPickers.tsx");
+    expect(optionPickers).toContain("budget-check-card-selected");
+    expect(optionPickers).toContain("check-box-checked");
+    expect(optionPickers).toContain('"已关联"');
+    expect(optionPickers).toContain('"未关联"');
+    expect(optionPickers).toContain("IconCheck");
   });
 
   it("keeps all TSX components free of inline style attributes and xmlns URLs", () => {
@@ -121,8 +123,10 @@ describe("theme, motion, CSP, layout, and IMP-003 contracts", () => {
     expect(impactDialog).not.toMatch(/commitPlan\([^)]*prepared\.requires_confirmation/);
 
     const fundsPage = readSrc("pages/FundsPage.tsx");
-    expect(fundsPage).toContain("!p.is_archived");
+    expect(fundsPage).toContain("includeArchived={false}");
     expect(fundsPage).toContain('"归档结转"');
     expect(fundsPage).toContain('"延期追回"');
+    const optionPickers = readSrc("components/OptionPickers.tsx");
+    expect(optionPickers).toContain("if (!includeArchived && p.is_archived) continue;");
   });
 });

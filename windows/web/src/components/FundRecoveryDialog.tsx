@@ -7,6 +7,7 @@ import {
   formatPlainYuan,
   formatYuan,
   generateIdempotencyKey,
+  isPositiveCents,
   parsePositiveYuanToCents,
 } from "../utils/format";
 import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
@@ -63,7 +64,7 @@ export function FundRecoveryDialog({
       setPreview(res);
       if (!amountOverride) {
         setRequestedAmountYuan(
-          res.outstanding_outflow_cents > 0
+          isPositiveCents(res.outstanding_outflow_cents)
             ? formatPlainYuan(res.outstanding_outflow_cents)
             : "",
         );
