@@ -498,10 +498,17 @@ def _expect_fail(name: str, fn, substr: str) -> None:
 
 
 def _run_system_checksum_check(base_dir: Path, checksum_file: Path) -> None:
-    if shutil.which("shasum"):
-        cmd = ["shasum", "-a", "256", "-c", checksum_file.name]
-    elif shutil.which("sha256sum"):
-        cmd = ["sha256sum", "-c", checksum_file.name]
+    if os.name == "nt":
+        # Windows runners may expose Strawberry Perl's shasum.bat on PATH, which
+        # CreateProcess cannot launch by bare name; verify_checksums_file() already
+        # validates every SHA-256 entry with hashlib.
+        return
+    shasum_bin = shutil.which("shasum")
+    sha256sum_bin = shutil.which("sha256sum")
+    if shasum_bin:
+        cmd = [shasum_bin, "-a", "256", "-c", checksum_file.name]
+    elif sha256sum_bin:
+        cmd = [sha256sum_bin, "-c", checksum_file.name]
     else:
         return
     proc = subprocess.run(cmd, cwd=base_dir, capture_output=True, text=True, check=False)
