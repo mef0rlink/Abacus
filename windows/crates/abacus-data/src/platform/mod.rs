@@ -134,6 +134,15 @@ pub fn load_auto_unlock_dek(
     Ok(Some(Dek::from_bytes(dek_bytes)))
 }
 
+pub fn has_auto_unlock_dek(
+    port: &dyn SecurityPlatformPort,
+    generation_id: &str,
+) -> Result<bool, DataError> {
+    Ok(port
+        .load_credential_blob(&auto_unlock_credential_id(generation_id))?
+        .is_some())
+}
+
 pub fn clear_auto_unlock_dek(
     port: &dyn SecurityPlatformPort,
     generation_id: &str,

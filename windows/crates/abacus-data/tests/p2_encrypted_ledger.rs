@@ -383,6 +383,8 @@ fn scenarios_a_b_c_f_g_persisted_reopened_and_zero_plaintext() {
                         name: "九月生活费".to_owned(),
                         amount: Money::from_cents(12_000),
                         range: date_range("2026-09-01", "2026-09-30"),
+                        unlink_out_of_range_expense_ids: vec![],
+                        confirm_keep_out_of_range_expenses: false,
                         recorded_at: FIXTURE_CLOCK_TS + 5,
                     },
                     today,

@@ -3,7 +3,15 @@ import type {
   MonthlySavingsPointDto,
   TrendPointDto,
 } from "../ipc/types";
-import { formatBpsPercent, formatYuan } from "../utils/format";
+import {
+  absCents,
+  formatBpsPercent,
+  formatYuan,
+  isNegativeCents,
+  isPositiveCents,
+  maxCents,
+  toBigIntCents,
+} from "../utils/format";
 
 const CHART_CLASSES = [
   "chart-seg-1",
@@ -29,19 +37,20 @@ export function TrendChart({ points }: { points: TrendPointDto[] }) {
     return <div class="empty-inline">当前区间暂无趋势数据。</div>;
   }
   const maxVal = points.reduce(
-    (m, p) => Math.max(m, Math.max(0, p.net_expense_cents), Math.max(0, p.income_cents)),
-    0,
+    (m, p) => maxCents(maxCents(m, maxCents(p.net_expense_cents, 0n)), maxCents(p.income_cents, 0n)),
+    0n,
   );
-  const scaleMax = maxVal > 0 ? maxVal : 1;
+  const scaleMax = maxVal > 0n ? maxVal : 1n;
   const count = points.length;
   const slotW = PLOT_W / count;
   const labelStep = count > 16 ? Math.ceil(count / 10) : 1;
 
+  const scaleY = (raw: bigint) => BASE_Y - Number((raw * BigInt(PLOT_H)) / scaleMax);
+
   const expenseLine = points
     .map((p, i) => {
       const cx = Math.round(PAD_L + i * slotW + slotW / 2);
-      const val = Math.max(0, p.net_expense_cents);
-      const cy = Math.round(BASE_Y - (val * PLOT_H) / scaleMax);
+      const cy = Math.round(scaleY(maxCents(p.net_expense_cents, 0n)));
       return `${cx},${cy}`;
     })
     .join(" ");
@@ -49,8 +58,7 @@ export function TrendChart({ points }: { points: TrendPointDto[] }) {
   const incomeLine = points
     .map((p, i) => {
       const cx = Math.round(PAD_L + i * slotW + slotW / 2);
-      const val = Math.max(0, p.income_cents);
-      const cy = Math.round(BASE_Y - (val * PLOT_H) / scaleMax);
+      const cy = Math.round(scaleY(maxCents(p.income_cents, 0n)));
       return `${cx},${cy}`;
     })
     .join(" ");
@@ -62,15 +70,15 @@ export function TrendChart({ points }: { points: TrendPointDto[] }) {
         <line x1={PAD_L} y1={Math.round(PAD_T + PLOT_H / 2)} x2={W - PAD_R} y2={Math.round(PAD_T + PLOT_H / 2)} class="chart-grid" />
         <line x1={PAD_L} y1={BASE_Y} x2={W - PAD_R} y2={BASE_Y} class="chart-axis" />
         <text x={PAD_L - 6} y={PAD_T + 4} text-anchor="end" class="chart-label">
-          {maxVal > 0 ? formatYuan(maxVal, false) : "0"}
+          {maxVal > 0n ? formatYuan(maxVal, false) : "0"}
         </text>
         <text x={PAD_L - 6} y={BASE_Y + 4} text-anchor="end" class="chart-label">0</text>
         {count > 1 && <polyline points={incomeLine} fill="none" class="chart-line-income" />}
         {count > 1 && <polyline points={expenseLine} fill="none" class="chart-line-expense" />}
         {points.map((p, i) => {
           const cx = Math.round(PAD_L + i * slotW + slotW / 2);
-          const ey = Math.round(BASE_Y - (Math.max(0, p.net_expense_cents) * PLOT_H) / scaleMax);
-          const iy = Math.round(BASE_Y - (Math.max(0, p.income_cents) * PLOT_H) / scaleMax);
+          const ey = Math.round(scaleY(maxCents(p.net_expense_cents, 0n)));
+          const iy = Math.round(scaleY(maxCents(p.income_cents, 0n)));
           const showLabel = i % labelStep === 0 || i === count - 1;
           return (
             <g key={p.key}>
@@ -108,9 +116,9 @@ export function CategoryDonutAndBars({ items }: { items: CategoryBreakdownItemDt
   if (items.length === 0) {
     return <div class="empty-inline">当前区间暂无分类支出记录。</div>;
   }
-  const positiveItems = items.filter((i) => i.net_expense_cents > 0);
-  const totalPositive = positiveItems.reduce((s, i) => s + i.net_expense_cents, 0);
-  const maxItem = items.reduce((m, i) => Math.max(m, Math.max(0, i.net_expense_cents)), 1);
+  const positiveItems = items.filter((i) => isPositiveCents(i.net_expense_cents));
+  const totalPositive = positiveItems.reduce((s, i) => s + toBigIntCents(i.net_expense_cents), 0n);
+  const maxItem = items.reduce((m, i) => maxCents(m, maxCents(i.net_expense_cents, 0n)), 1n);
 
   // Donut via SVG stroke-dasharray on normalized 100-unit circumference (pure integer math)
   let accBps = 0;
@@ -121,7 +129,7 @@ export function CategoryDonutAndBars({ items }: { items: CategoryBreakdownItemDt
     <div class="cat-chart-layout">
       <svg class="donut-svg" viewBox="0 0 132 132" role="img" aria-label="分类支出占比环形图">
         <circle cx="66" cy="66" r={r} fill="none" stroke-width="18" class="donut-track" />
-        {totalPositive > 0 &&
+        {totalPositive > 0n &&
           positiveItems.map((item, idx) => {
             const len = Math.max(1, Math.round((item.share_bps * circ) / 10000));
             const offset = -Math.round((accBps * circ) / 10000);
@@ -152,10 +160,7 @@ export function CategoryDonutAndBars({ items }: { items: CategoryBreakdownItemDt
 
       <div class="cat-bar-list">
         {items.map((item, idx) => {
-          const barW = Math.max(
-            0,
-            Math.round((Math.max(0, item.net_expense_cents) * 200) / maxItem),
-          );
+          const barW = Number((maxCents(item.net_expense_cents, 0n) * 200n) / maxItem);
           const cls = CHART_CLASSES[idx % CHART_CLASSES.length];
           return (
             <div key={`${item.category_id ?? "uncat"}-${item.category_name}`} class="cat-bar-row">
@@ -165,7 +170,7 @@ export function CategoryDonutAndBars({ items }: { items: CategoryBreakdownItemDt
                     <rect width="12" height="12" rx="3" class={cls} />
                   </svg>
                   <span>{item.category_name}</span>
-                  {item.retroactive_refunds_cents > 0 && (
+                  {isPositiveCents(item.retroactive_refunds_cents) && (
                     <span class="hint-text">
                       {`已冲销 ${formatYuan(item.retroactive_refunds_cents)}`}
                     </span>
@@ -195,18 +200,20 @@ export function MonthlySavingsChart({ points }: { points: MonthlySavingsPointDto
     return <div class="empty-inline">暂无按月储蓄趋势数据。</div>;
   }
   const maxAbs = points.reduce(
-    (m, p) => Math.max(m, Math.abs(p.net_change_cents), Math.max(0, p.closing_balance_cents)),
-    0,
+    (m, p) => maxCents(maxCents(m, absCents(p.net_change_cents)), maxCents(p.closing_balance_cents, 0n)),
+    0n,
   );
-  const scaleMax = maxAbs > 0 ? maxAbs : 1;
+  const scaleMax = maxAbs > 0n ? maxAbs : 1n;
   const count = points.length;
   const slotW = PLOT_W / count;
   const barW = Math.min(34, Math.max(12, Math.trunc(slotW / 2)));
 
+  const scaleY = (raw: bigint) => BASE_Y - Number((raw * BigInt(PLOT_H)) / scaleMax);
+
   const linePts = points
     .map((p, i) => {
       const cx = Math.round(PAD_L + i * slotW + slotW / 2);
-      const cy = Math.round(BASE_Y - (Math.max(0, p.closing_balance_cents) * PLOT_H) / scaleMax);
+      const cy = Math.round(scaleY(maxCents(p.closing_balance_cents, 0n)));
       return `${cx},${cy}`;
     })
     .join(" ");
@@ -217,14 +224,14 @@ export function MonthlySavingsChart({ points }: { points: MonthlySavingsPointDto
         <line x1={PAD_L} y1={PAD_T} x2={W - PAD_R} y2={PAD_T} class="chart-grid" />
         <line x1={PAD_L} y1={BASE_Y} x2={W - PAD_R} y2={BASE_Y} class="chart-axis" />
         <text x={PAD_L - 6} y={PAD_T + 4} text-anchor="end" class="chart-label">
-          {maxAbs > 0 ? formatYuan(maxAbs, false) : "0"}
+          {maxAbs > 0n ? formatYuan(maxAbs, false) : "0"}
         </text>
         <text x={PAD_L - 6} y={BASE_Y + 4} text-anchor="end" class="chart-label">0</text>
         {points.map((p, i) => {
           const cx = Math.round(PAD_L + i * slotW + slotW / 2);
           const bx = cx - Math.trunc(barW / 2);
-          const mag = Math.abs(p.net_change_cents);
-          const bh = mag > 0 ? Math.max(5, Math.round((mag * PLOT_H) / scaleMax)) : 3;
+          const mag = absCents(p.net_change_cents);
+          const bh = mag > 0n ? Math.max(5, Number((mag * BigInt(PLOT_H)) / scaleMax)) : 3;
           const by = BASE_Y - bh;
           return (
             <g key={p.month}>
@@ -235,7 +242,7 @@ export function MonthlySavingsChart({ points }: { points: MonthlySavingsPointDto
                 width={barW}
                 height={bh}
                 rx="4"
-                class={p.net_change_cents < 0 ? "chart-bar-outflow" : "chart-bar"}
+                class={isNegativeCents(p.net_change_cents) ? "chart-bar-outflow" : "chart-bar"}
               />
               <text x={cx} y={BASE_Y + 18} text-anchor="middle" class="chart-label">
                 {p.label}
@@ -246,7 +253,7 @@ export function MonthlySavingsChart({ points }: { points: MonthlySavingsPointDto
         {count > 1 && <polyline points={linePts} fill="none" class="chart-line-savings" />}
         {points.map((p, i) => {
           const cx = Math.round(PAD_L + i * slotW + slotW / 2);
-          const cy = Math.round(BASE_Y - (Math.max(0, p.closing_balance_cents) * PLOT_H) / scaleMax);
+          const cy = Math.round(scaleY(maxCents(p.closing_balance_cents, 0n)));
           return <circle key={`pt-${p.month}`} cx={cx} cy={cy} r="3.2" class="chart-dot-savings" />;
         })}
       </svg>

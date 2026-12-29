@@ -2,7 +2,7 @@ import { BudgetProgressBar } from "../components/BudgetProgressBar";
 import { SevenDayBarChart } from "../components/SevenDayBarChart";
 import { IconPlus } from "../components/SvgIcons";
 import type { OverviewView, RouteId } from "../ipc/types";
-import { formatKindLabel, formatYuan } from "../utils/format";
+import { formatKindLabel, formatYuan, negateCents, toBigIntCents } from "../utils/format";
 
 interface OverviewPageProps {
   data: OverviewView | null;
@@ -149,7 +149,10 @@ export function OverviewPage({
                 class="btn btn-ghost btn-sm"
                 onClick={() => onNavigate("budgets")}
               >
-                管理预算
+                {(data.active_budgets_total_count ?? data.active_budgets.length) >
+                data.active_budgets.length
+                  ? `查看全部（${data.active_budgets_total_count}）`
+                  : "管理预算"}
               </button>
             </div>
             {data.active_budgets.length === 0 ? (
@@ -168,7 +171,7 @@ export function OverviewPage({
                         }
                       >
                         {budget.is_overdraft
-                          ? `超支 ${formatYuan(-budget.balance_cents)}`
+                          ? `超支 ${formatYuan(negateCents(budget.balance_cents))}`
                           : `剩 ${formatYuan(budget.balance_cents)}`}
                       </span>
                     </div>
@@ -181,13 +184,23 @@ export function OverviewPage({
                     <div class="budget-mini-sub">
                       <span>{`${budget.start_date} ~ ${budget.end_date}`}</span>
                       <span>
-                        {budget.total_funded_cents !== budget.amount_cents
+                        {toBigIntCents(budget.total_funded_cents) !== toBigIntCents(budget.amount_cents)
                           ? `已用 ${formatYuan(budget.spent_cents)} / 注资 ${formatYuan(budget.total_funded_cents)}`
                           : `已用 ${formatYuan(budget.spent_cents)} / 总额 ${formatYuan(budget.amount_cents)}`}
                       </span>
                     </div>
                   </div>
                 ))}
+                {(data.active_budgets_total_count ?? data.active_budgets.length) >
+                  data.active_budgets.length && (
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    onClick={() => onNavigate("budgets")}
+                  >
+                    {`还有 ${(data.active_budgets_total_count ?? 0) - data.active_budgets.length} 个进行中预算，前往预算管理查看`}
+                  </button>
+                )}
               </div>
             )}
           </div>

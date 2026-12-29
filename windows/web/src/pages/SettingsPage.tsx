@@ -1,11 +1,11 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 
 import { formatIpcError, ipc } from "../ipc/client";
 import type {
   AutoLockInterval,
   BackupFileEntry,
   BackupFrequency,
-  BackupSummary,
+  BackupPreviewDto,
   BootstrapState,
   ReminderScheduleStatusDto,
   SecuritySettings,
@@ -13,6 +13,27 @@ import type {
   ThemeMode,
 } from "../ipc/types";
 import { useEscapeLayer } from "../utils/escStack";
+
+/**
+ * R05: Monotonic sequence guard ensuring backup path/password edits invalidate any pending
+ * or previously verified restore preview so a stale preview can never authorize another file.
+ */
+export class RestorePreviewGuard {
+  private seq = 0;
+
+  begin(): number {
+    this.seq += 1;
+    return this.seq;
+  }
+
+  invalidate(): void {
+    this.seq += 1;
+  }
+
+  isCurrent(token: number): boolean {
+    return this.seq === token;
+  }
+}
 
 interface SettingsPageProps {
   data: SecuritySettingsView | null;
@@ -57,9 +78,17 @@ export function SettingsPage({
   const [restorePath, setRestorePath] = useState("");
   const [restoreBackupPw, setRestoreBackupPw] = useState("");
   const [restoreNewAppPw, setRestoreNewAppPw] = useState("");
-  const [restorePreview, setRestorePreview] = useState<BackupSummary | null>(null);
+  const [restoreReplaceDefaultPw, setRestoreReplaceDefaultPw] = useState(false);
+  const [restorePreview, setRestorePreview] = useState<BackupPreviewDto | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
+  const [restoreSafetyPath, setRestoreSafetyPath] = useState<string | null>(null);
+  const [restorePreservedPath, setRestorePreservedPath] = useState<string | null>(null);
+  const [restoreUsedImportPw, setRestoreUsedImportPw] = useState(false);
+  const [restoreImportWarnings, setRestoreImportWarnings] = useState<string[]>([]);
+  const [restoreLaunchAuthReset, setRestoreLaunchAuthReset] = useState(false);
   const [pendingBoot, setPendingBoot] = useState<BootstrapState | null>(null);
+  const previewGuardRef = useRef(new RestorePreviewGuard());
 
   const sensitiveOpen = pwDialogOpen || rotDialogOpen || backupPwDialogOpen || restoreDialogOpen;
 
@@ -80,7 +109,11 @@ export function SettingsPage({
     if (!busy) setBackupPwDialogOpen(false);
   });
   useEscapeLayer(restoreDialogOpen, () => {
-    if (!busy) setRestoreDialogOpen(false);
+    if (!busy) {
+      previewGuardRef.current.invalidate();
+      setPreviewBusy(false);
+      setRestoreDialogOpen(false);
+    }
   });
 
   useEffect(() => {
@@ -125,7 +158,8 @@ export function SettingsPage({
     setLocalError(null);
     setNotice(null);
     try {
-      await ipc.updateSecuritySettings({ ...s, ...patch });
+      // R28: Always merge latest active theme so saving another setting never reverts it.
+      await ipc.updateSecuritySettings({ ...s, appearance_theme: theme, ...patch });
       await onRefresh();
       setNotice(msg);
     } catch (err) {
@@ -244,21 +278,46 @@ export function SettingsPage({
     }
   }
 
+  function updateRestorePath(nextPath: string): void {
+    previewGuardRef.current.invalidate();
+    setPreviewBusy(false);
+    setRestorePath(nextPath);
+    setRestorePreview(null);
+    setLocalError(null);
+  }
+
+  function updateRestoreBackupPw(nextPw: string): void {
+    previewGuardRef.current.invalidate();
+    setPreviewBusy(false);
+    setRestoreBackupPw(nextPw);
+    setRestorePreview(null);
+    setLocalError(null);
+  }
+
   async function handlePreviewRestore(): Promise<void> {
-    setBusy(true);
+    const token = previewGuardRef.current.begin();
+    setPreviewBusy(true);
     setLocalError(null);
     setRestorePreview(null);
     try {
       const sum = await ipc.previewBackup(restorePath.trim(), restoreBackupPw);
+      if (!previewGuardRef.current.isCurrent(token)) return;
       setRestorePreview(sum);
     } catch (err) {
+      if (!previewGuardRef.current.isCurrent(token)) return;
       setLocalError(formatIpcError(err));
     } finally {
-      setBusy(false);
+      if (previewGuardRef.current.isCurrent(token)) {
+        setPreviewBusy(false);
+      }
     }
   }
 
   async function handleConfirmRestore(): Promise<void> {
+    if (!restorePreview) {
+      setLocalError("请先验证并预览备份文件。");
+      return;
+    }
     if (restoreNewAppPw.length < 8) {
       setLocalError("恢复后的新主密码长度至少需要 8 个字符。");
       return;
@@ -271,10 +330,25 @@ export function SettingsPage({
         restoreBackupPw,
         restoreNewAppPw,
         false,
+        restorePreview.file_sha256,
+        restoreReplaceDefaultPw,
       );
       setRestoredKey(res.new_recovery_key);
+      setRestoreSafetyPath(res.safety_backup_path);
+      setRestorePreservedPath(res.preserved_generation_path);
+      setRestoreUsedImportPw(res.safety_backup_used_import_password);
+      setRestoreImportWarnings(res.import_warnings ?? []);
+      setRestoreLaunchAuthReset(Boolean(res.launch_auth_reset_to_required));
       setPendingBoot(res.bootstrap);
     } catch (err) {
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code: unknown }).code)
+          : "";
+      if (code === "BACKUP_FILE_CHANGED") {
+        previewGuardRef.current.invalidate();
+        setRestorePreview(null);
+      }
       setLocalError(formatIpcError(err));
     } finally {
       setBusy(false);
@@ -427,6 +501,14 @@ export function SettingsPage({
             {s.backup_directory && (
               <div class="muted-text path-wrap">当前目录：{s.backup_directory}</div>
             )}
+            <div class="hint-text">
+              {s.last_backup_at
+                ? `最近成功备份：${new Date(s.last_backup_at * 1000).toLocaleString("zh-CN")}`
+                : "最近成功备份：尚未创建备份"}
+            </div>
+            {data.auto_backup_last_error && (
+              <div class="alert alert-warning">{data.auto_backup_last_error}</div>
+            )}
             <label class="checkbox-row">
               <input
                 type="checkbox"
@@ -480,9 +562,16 @@ export function SettingsPage({
                 type="button"
                 class="btn btn-secondary"
                 onClick={() => {
+                  previewGuardRef.current.invalidate();
+                  setPreviewBusy(false);
                   setLocalError(null);
                   setRestorePreview(null);
+                  setRestoreReplaceDefaultPw(false);
                   setRestoredKey(null);
+                  setRestoreSafetyPath(null);
+                  setRestorePreservedPath(null);
+                  setRestoreUsedImportPw(false);
+                  setRestoreLaunchAuthReset(false);
                   setPendingBoot(null);
                   setRestoreDialogOpen(true);
                 }}
@@ -499,9 +588,12 @@ export function SettingsPage({
                       type="button"
                       class="btn btn-secondary btn-xs"
                       onClick={() => {
-                        setRestorePath(b.path);
-                        setRestorePreview(null);
+                        updateRestorePath(b.path);
+                        setRestoreReplaceDefaultPw(false);
                         setRestoredKey(null);
+                        setRestoreSafetyPath(null);
+                        setRestorePreservedPath(null);
+                        setRestoreUsedImportPw(false);
                         setRestoreDialogOpen(true);
                       }}
                     >
@@ -639,6 +731,27 @@ export function SettingsPage({
             <div class="hint-text">
               快捷键：Ctrl+K 快速记账 · Alt+Shift+K 全局独立记账窗 · Ctrl+L 立即锁定 · Ctrl+F 搜索流水 · Esc 逐层关闭弹窗
             </div>
+            {data.desktop_hooks?.supported && (
+              <div class="form-stack">
+                <div class="hint-text">
+                  {`原生集成状态：托盘${data.desktop_hooks.tray_active ? "已就绪" : "不可用"} · 全局热键${data.desktop_hooks.hotkey_active ? "已注册" : "未注册"} · 锁屏监听${data.desktop_hooks.session_lock_listener_active ? "已就绪" : "不可用"}`}
+                </div>
+                {data.desktop_hooks.tray_error && (
+                  <div class="alert alert-warning">{data.desktop_hooks.tray_error}</div>
+                )}
+                {data.desktop_hooks.hotkey_error && (
+                  <div class="alert alert-warning">{data.desktop_hooks.hotkey_error}</div>
+                )}
+                {data.desktop_hooks.session_lock_error && (
+                  <div class="alert alert-warning">{data.desktop_hooks.session_lock_error}</div>
+                )}
+                {(s.minimize_to_tray_on_close ?? false) && !data.desktop_hooks.tray_active && (
+                  <div class="alert alert-warning">
+                    当前系统托盘不可用，关闭主窗口将直接退出应用（不会隐藏窗口）。
+                  </div>
+                )}
+              </div>
+            )}
             <div class="settings-btn-row">
               <button
                 type="button"
@@ -807,16 +920,49 @@ export function SettingsPage({
               <div class="form-stack">
                 <p class="muted-text">原子切代恢复成功，请妥善保存新生成的 58 位恢复密钥：</p>
                 <div class="recovery-key-box">{restoredKey}</div>
+                {restoreSafetyPath && (
+                  <div class="alert alert-success path-wrap">
+                    {`恢复前安全副本已保存至：${restoreSafetyPath}${
+                      restoreUsedImportPw
+                        ? "（本机未配置专用备份密码，该副本使用本次导入密码加密）"
+                        : "（使用本机现有默认专用备份密码加密，默认密码未被覆盖）"
+                    }`}
+                  </div>
+                )}
+                {restorePreservedPath && (
+                  <div class="alert alert-warning path-wrap">
+                    {`原账本加密目录与指针已保全至：${restorePreservedPath}`}
+                  </div>
+                )}
+                {restoreImportWarnings.length > 0 && (
+                  <div class="alert alert-warning path-wrap">
+                    <div>跨端历史数据转换提示：</div>
+                    {restoreImportWarnings.map((w, i) => (
+                      <div key={i}>{`· ${w}`}</div>
+                    ))}
+                  </div>
+                )}
+                {restoreLaunchAuthReset && (
+                  <div class="alert alert-info">
+                    为与本设备当前安全状态一致，已将“每次启动要求解锁”重置为开启；如需免解锁启动，请在进入账本后前往“设置”重新调整。
+                  </div>
+                )}
+                {!pendingBoot.unlocked && (
+                  <div class="alert alert-warning">
+                    恢复已完成；由于恢复期间收到锁定请求，当前会话保持锁定。请先保存新恢复密钥，再返回解锁。
+                  </div>
+                )}
                 <div class="modal-footer">
                   <button
                     type="button"
                     class="btn btn-primary"
                     onClick={() => {
+                      setRestoreLaunchAuthReset(false);
                       setRestoreDialogOpen(false);
                       void onRestored(pendingBoot);
                     }}
                   >
-                    完成
+                    {pendingBoot.unlocked ? "完成" : "我已保存，前往解锁"}
                   </button>
                 </div>
               </div>
@@ -828,14 +974,14 @@ export function SettingsPage({
                     type="text"
                     placeholder="备份文件路径"
                     value={restorePath}
-                    onInput={(e) => setRestorePath((e.currentTarget as HTMLInputElement).value)}
+                    onInput={(e) => updateRestorePath((e.currentTarget as HTMLInputElement).value)}
                   />
                   <button
                     type="button"
                     class="btn btn-secondary"
                     onClick={() => {
                       void ipc.pickBackupFile().then((p) => {
-                        if (p) setRestorePath(p);
+                        if (p) updateRestorePath(p);
                       });
                     }}
                   >
@@ -847,21 +993,50 @@ export function SettingsPage({
                   type="password"
                   placeholder="备份密码"
                   value={restoreBackupPw}
-                  onInput={(e) => setRestoreBackupPw((e.currentTarget as HTMLInputElement).value)}
+                  onInput={(e) =>
+                    updateRestoreBackupPw((e.currentTarget as HTMLInputElement).value)
+                  }
                 />
                 <button
                   type="button"
                   class="btn btn-secondary"
-                  disabled={busy}
+                  disabled={busy || previewBusy}
                   onClick={() => void handlePreviewRestore()}
                 >
-                  验证并预览备份
+                  {previewBusy ? "验证中…" : "验证并预览备份"}
                 </button>
                 {restorePreview && (
-                  <div class="alert alert-success">
+                  <div class="alert alert-success path-wrap">
                     校验通过：v{restorePreview.schema_version} · {restorePreview.transaction_count} 笔账目 ·{" "}
                     {restorePreview.budget_count} 个预算 · 版本 rev {restorePreview.revision}
                   </div>
+                )}
+                {restorePreview && (restorePreview.import_warnings?.length ?? 0) > 0 && (
+                  <div class="alert alert-warning path-wrap">
+                    <div>跨端历史数据提示：</div>
+                    {restorePreview.import_warnings?.map((w, i) => (
+                      <div key={i}>{`· ${w}`}</div>
+                    ))}
+                  </div>
+                )}
+                {restorePreview && (
+                  <div class="hint-text">
+                    {data.has_backup_password
+                      ? "恢复前安全副本将使用本机现有默认专用备份密码加密，不会自动覆盖默认备份密码。"
+                      : "本机尚未配置专用备份密码，恢复前安全副本将使用本次导入密码加密。"}
+                  </div>
+                )}
+                {restorePreview && (
+                  <label class="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={restoreReplaceDefaultPw}
+                      onChange={(e) =>
+                        setRestoreReplaceDefaultPw((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span>同时将本次导入备份密码设为本机默认专用备份密码</span>
+                  </label>
                 )}
                 {restorePreview && (
                   <input
@@ -878,14 +1053,18 @@ export function SettingsPage({
                     type="button"
                     class="btn btn-secondary"
                     disabled={busy}
-                    onClick={() => setRestoreDialogOpen(false)}
+                    onClick={() => {
+                      previewGuardRef.current.invalidate();
+                      setPreviewBusy(false);
+                      setRestoreDialogOpen(false);
+                    }}
                   >
                     取消
                   </button>
                   <button
                     type="button"
                     class="btn btn-danger"
-                    disabled={busy || !restorePreview}
+                    disabled={busy || previewBusy || !restorePreview}
                     onClick={() => void handleConfirmRestore()}
                   >
                     {busy ? "正在恢复…" : "先备份当前库并恢复"}

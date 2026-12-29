@@ -2,21 +2,39 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { formatIpcError, ipc } from "../ipc/client";
 import type {
+  BudgetSummaryDto,
+  CategoryItemDto,
   ExpenseRequest,
+  InteractiveSaveOutcomeDto,
   MutationImpactPreviewDto,
   PreparedMutationDto,
   QuickEntryMetaView,
   TransactionKind,
 } from "../ipc/types";
 import {
-  formatBudgetStatusLabel,
+  formatBudgetOptionLabel,
   formatPlainYuan,
   formatYuan,
   generateIdempotencyKey,
   parsePositiveYuanToCents,
 } from "../utils/format";
 import { useEscapeLayer } from "../utils/escStack";
-import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
+import {
+  buildQuickEntrySignature,
+  canonicalizePoolReplacements,
+  commitConfirmedWithRetry,
+  RetryIntentCache,
+  submitSingleStepWithRetry,
+  submitWithPreviewAndSingleStepRetry,
+} from "../utils/retryIntent";
+import {
+  BoundedBudgetMultiSelect,
+  BoundedCategorySelect,
+  BoundedIncomeBudgetToolbar,
+  buildIncomeSplitRowBudgets,
+  mergePinnedBudgets,
+  mergePinnedCategories,
+} from "./OptionPickers";
 import { OverdraftConfirmDialog } from "./OverdraftConfirmDialog";
 import {
   isRecoverySelectionSatisfied,
@@ -24,13 +42,14 @@ import {
   ReplacementSelectorPanel,
   toPoolReplacementsRequests,
 } from "./ReplacementSelectorPanel";
-import { IconCheck, IconClose, IconPlus, IconWarning } from "./SvgIcons";
+import { IconClose, IconPlus, IconWarning } from "./SvgIcons";
 
 interface QuickEntryModalProps {
   defaultDate: string;
   initialTab?: TransactionKind;
   initialRefundExpenseId?: string | null;
   standalone?: boolean;
+  syncTrigger?: number;
   onTodaySynced?: (today: string) => void;
   onClose: () => void;
   onCommitted: () => Promise<void>;
@@ -50,8 +69,275 @@ export function resolveQuickEntryDate(
   return currentDate || serverToday;
 }
 
+export interface QuickEntrySplitDraft {
+  id: string;
+  targetPoolId: string;
+  amountYuan: string;
+}
+
+export interface QuickEntryDraftState {
+  accountingDate: string;
+  dateTouched: boolean;
+  categoryId: string;
+  selectedBudgetIds: string[];
+  splits: QuickEntrySplitDraft[];
+  refundExpenseId: string;
+  initialRefundExpenseId: string | null;
+}
+
+export interface QuickEntryMetaRequestSnapshot {
+  categoryId: string;
+  selectedBudgetIds: string[];
+  splitPoolIds: string[];
+  refundExpenseId: string;
+}
+
+export interface ReconciledQuickEntryDraft {
+  accountingDate: string;
+  categoryId: string;
+  selectedBudgetIds: string[];
+  splits: QuickEntrySplitDraft[];
+  refundExpenseId: string;
+  invalidCategory: boolean;
+  removedBudgetIds: string[];
+  invalidSplitRowIds: string[];
+  invalidRefundExpense: boolean;
+}
+
 /**
- * Centralized guard ensuring incomplete metadata or unmatched refund selection can never submit.
+ * Checks whether an expense touches any archived budget, including off-page budgets cached in
+ * `knownBudgetsById` (F06).
+ */
+export function expenseTouchesArchivedBudget(
+  selectedBudgetIds: string[],
+  metaBudgets: BudgetSummaryDto[],
+  knownBudgetsById?: ReadonlyMap<string, BudgetSummaryDto>,
+): boolean {
+  for (const bid of selectedBudgetIds) {
+    const budget = metaBudgets.find((x) => x.id === bid) ?? knownBudgetsById?.get(bid);
+    if (budget && budget.status === "archived") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function errorCodeOf(err: unknown): string {
+  if (err && typeof err === "object" && "code" in err) {
+    return String((err as { code: unknown }).code);
+  }
+  return "";
+}
+
+export interface SubmitQuickEntryExpenseWithFallbackOptions {
+  cache: RetryIntentCache;
+  expReq: ExpenseRequest;
+  touchesArchived: boolean;
+  makeExpenseKey: () => string;
+  makeRetroKey: () => string;
+  saveExpense: (
+    req: ExpenseRequest,
+    idempotencyKey: string,
+  ) => Promise<InteractiveSaveOutcomeDto>;
+  previewRetroactive: (req: ExpenseRequest) => Promise<MutationImpactPreviewDto>;
+  saveExpenseRetroactive: (
+    req: {
+      expense: ExpenseRequest;
+      replacement_selections: [];
+      expected_revision: number | null;
+    },
+    idempotencyKey: string,
+  ) => Promise<InteractiveSaveOutcomeDto>;
+  commit: (dto: PreparedMutationDto, idempotencyKey: string, confirmed: boolean) => Promise<void>;
+  onInteractivePreview: (preview: MutationImpactPreviewDto) => void;
+  onNeedsConfirmation: (dto: PreparedMutationDto, idempotencyKey: string) => void;
+}
+
+/**
+ * F06 + H5 + H1: Submits a quick-entry expense via the single-snapshot path when possible,
+ * routing directly to retroactive preview for known archived budgets and automatically falling
+ * back to `previewRetroactive` if the backend returns `REPLACEMENT_SELECTION_REQUIRED`
+ * (e.g., off-page archived budget or midnight rollover).
+ */
+export async function submitQuickEntryExpenseWithFallback(
+  opts: SubmitQuickEntryExpenseWithFallbackOptions,
+): Promise<"committed" | "needs_confirmation" | "needs_preview"> {
+  const signature = buildQuickEntrySignature({
+    tab: "expense",
+    expReq: opts.expReq,
+    repls: [],
+  });
+
+  const runRetroactivePath = async (): Promise<
+    "committed" | "needs_confirmation" | "needs_preview"
+  > => {
+    try {
+      return await submitWithPreviewAndSingleStepRetry({
+        cache: opts.cache,
+        signature,
+        makeIdempotencyKey: opts.makeRetroKey,
+        preview: () => opts.previewRetroactive(opts.expReq),
+        revisionOf: (prev) => prev.revision,
+        needsInteractivePreview: (prev) =>
+          !prev.is_feasible || prev.requires_replacement_selection,
+        onInteractivePreview: opts.onInteractivePreview,
+        execute: (key, expectedRevision) =>
+          opts.saveExpenseRetroactive(
+            {
+              expense: opts.expReq,
+              replacement_selections: [],
+              expected_revision: expectedRevision,
+            },
+            key,
+          ),
+        commit: opts.commit,
+        allowAutoReprepareOnStale: true,
+        onNeedsConfirmation: opts.onNeedsConfirmation,
+      });
+    } catch (err) {
+      if (errorCodeOf(err) === "REPLACEMENT_SELECTION_REQUIRED") {
+        const refreshed = await opts.previewRetroactive(opts.expReq);
+        opts.onInteractivePreview(refreshed);
+        return "needs_preview";
+      }
+      throw err;
+    }
+  };
+
+  if (opts.touchesArchived) {
+    return runRetroactivePath();
+  }
+
+  try {
+    return await submitSingleStepWithRetry({
+      cache: opts.cache,
+      signature,
+      makeIdempotencyKey: opts.makeExpenseKey,
+      execute: (key) => opts.saveExpense(opts.expReq, key),
+      commit: opts.commit,
+      allowAutoReprepareOnStale: true,
+      onNeedsConfirmation: opts.onNeedsConfirmation,
+    });
+  } catch (err) {
+    if (errorCodeOf(err) === "REPLACEMENT_SELECTION_REQUIRED") {
+      return runRetroactivePath();
+    }
+    throw err;
+  }
+}
+
+/**
+ * N5 + F05 + X2: Reconciles a live quick-entry draft against refreshed metadata from another window.
+ * Never wipes user inputs, never silently switches a missing selected target (expense,
+ * category, or income split pool) to another entry, and only treats an ID as deleted/invalid
+ * when it was actually included in the in-flight request snapshot and confirmed missing.
+ */
+export function reconcileQuickEntryDraftWithMeta(
+  draft: QuickEntryDraftState,
+  nextMeta: QuickEntryMetaView,
+  requested?: QuickEntryMetaRequestSnapshot,
+): ReconciledQuickEntryDraft {
+  const accountingDate = resolveQuickEntryDate(
+    draft.accountingDate,
+    nextMeta.today,
+    draft.dateTouched,
+  );
+
+  const returnedCategoryIds = new Set(nextMeta.categories.map((c) => c.id));
+  const hasExplicitMissingCats = Array.isArray(nextMeta.missing_selected_category_ids);
+  const explicitMissingCats = new Set(nextMeta.missing_selected_category_ids ?? []);
+  const invalidCategory =
+    draft.categoryId !== "" &&
+    !returnedCategoryIds.has(draft.categoryId) &&
+    (hasExplicitMissingCats
+      ? explicitMissingCats.has(draft.categoryId) &&
+        (!requested || requested.categoryId === draft.categoryId)
+      : !nextMeta.selected_ids_truncated &&
+        (!requested || requested.categoryId === draft.categoryId));
+
+  const returnedBudgetIds = new Set(nextMeta.budgets.map((b) => b.id));
+  const hasExplicitMissingBudgets = Array.isArray(nextMeta.missing_selected_budget_ids);
+  const explicitMissingBudgets = new Set(nextMeta.missing_selected_budget_ids ?? []);
+  const requestedBudgetSet = requested ? new Set(requested.selectedBudgetIds) : null;
+  const selectedBudgetIds: string[] = [];
+  const removedBudgetIds: string[] = [];
+  for (const bid of draft.selectedBudgetIds) {
+    const shouldRemove =
+      !returnedBudgetIds.has(bid) &&
+      (hasExplicitMissingBudgets
+        ? explicitMissingBudgets.has(bid) &&
+          (!requestedBudgetSet || requestedBudgetSet.has(bid))
+        : !nextMeta.selected_ids_truncated &&
+          (!requestedBudgetSet || requestedBudgetSet.has(bid)));
+    if (shouldRemove) {
+      removedBudgetIds.push(bid);
+    } else {
+      selectedBudgetIds.push(bid);
+    }
+  }
+
+  const validActivePoolIds = new Set<string>([
+    nextMeta.savings_pool_id,
+    nextMeta.unallocated_pool_id,
+    ...nextMeta.budgets.filter((b) => b.status !== "archived").map((b) => b.pool_id),
+  ]);
+  const archivedPoolIds = new Set<string>(
+    nextMeta.budgets.filter((b) => b.status === "archived").map((b) => b.pool_id),
+  );
+  const hasExplicitMissingPools = Array.isArray(nextMeta.missing_selected_pool_ids);
+  const explicitMissingPools = new Set(nextMeta.missing_selected_pool_ids ?? []);
+  const requestedPoolSet = requested ? new Set(requested.splitPoolIds) : null;
+  const splits =
+    draft.splits.length > 0
+      ? draft.splits
+      : [
+          {
+            id: "split-1",
+            targetPoolId: nextMeta.savings_pool_id,
+            amountYuan: "",
+          },
+        ];
+  const invalidSplitRowIds = splits
+    .filter((row) => {
+      if (validActivePoolIds.has(row.targetPoolId)) {
+        return false;
+      }
+      if (archivedPoolIds.has(row.targetPoolId)) {
+        return true;
+      }
+      return hasExplicitMissingPools
+        ? explicitMissingPools.has(row.targetPoolId) &&
+            (!requestedPoolSet || requestedPoolSet.has(row.targetPoolId))
+        : !nextMeta.selected_ids_truncated &&
+            (!requestedPoolSet || requestedPoolSet.has(row.targetPoolId));
+    })
+    .map((row) => row.id);
+
+  let refundExpenseId = draft.refundExpenseId;
+  if (draft.initialRefundExpenseId && refundExpenseId === "") {
+    refundExpenseId = draft.initialRefundExpenseId;
+  } else if (refundExpenseId === "" && nextMeta.refundable_expenses.length > 0) {
+    refundExpenseId = nextMeta.refundable_expenses[0].id;
+  }
+  const invalidRefundExpense =
+    refundExpenseId !== "" &&
+    !nextMeta.refundable_expenses.some((exp) => exp.id === refundExpenseId);
+
+  return {
+    accountingDate,
+    categoryId: draft.categoryId,
+    selectedBudgetIds,
+    splits,
+    refundExpenseId,
+    invalidCategory,
+    removedBudgetIds,
+    invalidSplitRowIds,
+    invalidRefundExpense,
+  };
+}
+
+/**
+ * Centralized guard ensuring incomplete metadata or invalid selections can never submit.
  */
 export function canSubmitQuickEntry(
   tab: TransactionKind,
@@ -59,6 +345,8 @@ export function canSubmitQuickEntry(
   loadingMeta: boolean,
   submitting: boolean,
   hasSelectedRefundExpense: boolean,
+  hasInvalidCategory = false,
+  hasInvalidIncomeTarget = false,
 ): boolean {
   if (!hasMeta || loadingMeta || submitting) {
     return false;
@@ -66,20 +354,23 @@ export function canSubmitQuickEntry(
   if (tab === "refund" && !hasSelectedRefundExpense) {
     return false;
   }
+  if (tab !== "refund" && hasInvalidCategory) {
+    return false;
+  }
+  if (tab === "income" && hasInvalidIncomeTarget) {
+    return false;
+  }
   return true;
 }
 
-interface SplitRow {
-  id: string;
-  targetPoolId: string;
-  amountYuan: string;
-}
+type SplitRow = QuickEntrySplitDraft;
 
 export function QuickEntryModal({
   defaultDate,
   initialTab = "expense",
   initialRefundExpenseId = null,
   standalone = false,
+  syncTrigger = 0,
   onTodaySynced,
   onClose,
   onCommitted,
@@ -98,10 +389,12 @@ export function QuickEntryModal({
 
   const [splits, setSplits] = useState<SplitRow[]>([]);
   const [refundExpenseId, setRefundExpenseId] = useState(initialRefundExpenseId ?? "");
+  const [removedBudgetNotice, setRemovedBudgetNotice] = useState<string | null>(null);
 
   const [pendingPlan, setPendingPlan] = useState<{
     dto: PreparedMutationDto;
     idempotencyKey: string;
+    signature: string;
   } | null>(null);
   const [retroPreview, setRetroPreview] = useState<{
     req: ExpenseRequest;
@@ -112,8 +405,32 @@ export function QuickEntryModal({
   const amountInputRef = useRef<HTMLInputElement>(null);
   const dateTouchedRef = useRef(false);
   const mountedRef = useRef(true);
+  const initialLoadedRef = useRef(false);
   const metaSeqRef = useRef(0);
   const retryCacheRef = useRef(new RetryIntentCache());
+  const knownCategoriesByIdRef = useRef<Map<string, CategoryItemDto>>(new Map());
+  const knownBudgetsByIdRef = useRef<Map<string, BudgetSummaryDto>>(new Map());
+  const [confirmedMissingCategoryIds, setConfirmedMissingCategoryIds] = useState<string[]>([]);
+  const [confirmedMissingPoolIds, setConfirmedMissingPoolIds] = useState<string[]>([]);
+  const [incomePageBudgets, setIncomePageBudgets] = useState<BudgetSummaryDto[] | null>(null);
+  const [incomeKnownByPool, setIncomeKnownByPool] = useState<Map<string, BudgetSummaryDto>>(
+    () => new Map(),
+  );
+  const accountingDateRef = useRef(accountingDate);
+  const categoryIdRef = useRef(categoryId);
+  const selectedBudgetIdsRef = useRef(selectedBudgetIds);
+  const splitsRef = useRef(splits);
+  const refundExpenseIdRef = useRef(refundExpenseId);
+  const submittingRef = useRef(submitting);
+  const modalOverlayActiveRef = useRef(pendingPlan !== null || retroPreview !== null);
+
+  accountingDateRef.current = accountingDate;
+  categoryIdRef.current = categoryId;
+  selectedBudgetIdsRef.current = selectedBudgetIds;
+  splitsRef.current = splits;
+  refundExpenseIdRef.current = refundExpenseId;
+  submittingRef.current = submitting;
+  modalOverlayActiveRef.current = pendingPlan !== null || retroPreview !== null;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -122,39 +439,143 @@ export function QuickEntryModal({
     };
   }, []);
 
+  function applyReconciledMeta(
+    res: QuickEntryMetaView,
+    requested: QuickEntryMetaRequestSnapshot,
+  ): void {
+    const missingCatIds = res.missing_selected_category_ids ?? [];
+    for (const cid of missingCatIds) {
+      knownCategoriesByIdRef.current.delete(cid);
+    }
+    for (const cat of res.categories) {
+      knownCategoriesByIdRef.current.set(cat.id, cat);
+    }
+
+    const missingBudgetIds = res.missing_selected_budget_ids ?? [];
+    const missingPoolIds = res.missing_selected_pool_ids ?? [];
+    const missingPoolSet = new Set(missingPoolIds);
+    for (const bid of missingBudgetIds) {
+      knownBudgetsByIdRef.current.delete(bid);
+    }
+    if (missingPoolSet.size > 0) {
+      for (const [bid, budget] of knownBudgetsByIdRef.current.entries()) {
+        if (missingPoolSet.has(budget.pool_id)) {
+          knownBudgetsByIdRef.current.delete(bid);
+        }
+      }
+    }
+    for (const budget of res.budgets) {
+      knownBudgetsByIdRef.current.set(budget.id, budget);
+    }
+    setIncomeKnownByPool((prev) => {
+      const next = new Map(prev);
+      for (const pid of missingPoolIds) {
+        next.delete(pid);
+      }
+      for (const budget of res.budgets) {
+        next.set(budget.pool_id, budget);
+      }
+      return next;
+    });
+
+    const reconciled = reconcileQuickEntryDraftWithMeta(
+      {
+        accountingDate: accountingDateRef.current,
+        dateTouched: dateTouchedRef.current,
+        categoryId: categoryIdRef.current,
+        selectedBudgetIds: selectedBudgetIdsRef.current,
+        splits: splitsRef.current,
+        refundExpenseId: refundExpenseIdRef.current,
+        initialRefundExpenseId,
+      },
+      res,
+      requested,
+    );
+
+    let mergedCategories = res.categories;
+    if (
+      reconciled.categoryId !== "" &&
+      !reconciled.invalidCategory &&
+      !mergedCategories.some((c) => c.id === reconciled.categoryId)
+    ) {
+      const knownCat = knownCategoriesByIdRef.current.get(reconciled.categoryId);
+      if (knownCat) {
+        mergedCategories = mergePinnedCategories(mergedCategories, [knownCat]);
+      }
+    }
+
+    let mergedBudgets = res.budgets;
+    const invalidSplitSet = new Set(reconciled.invalidSplitRowIds);
+    const activeBudgetsToPin: BudgetSummaryDto[] = [];
+    for (const row of reconciled.splits) {
+      if (invalidSplitSet.has(row.id)) continue;
+      if (
+        row.targetPoolId === res.savings_pool_id ||
+        row.targetPoolId === res.unallocated_pool_id
+      ) {
+        continue;
+      }
+      if (mergedBudgets.some((b) => b.pool_id === row.targetPoolId)) {
+        continue;
+      }
+      for (const knownBudget of knownBudgetsByIdRef.current.values()) {
+        if (knownBudget.pool_id === row.targetPoolId && knownBudget.status !== "archived") {
+          activeBudgetsToPin.push(knownBudget);
+          break;
+        }
+      }
+    }
+    if (activeBudgetsToPin.length > 0) {
+      mergedBudgets = mergePinnedBudgets(mergedBudgets, activeBudgetsToPin);
+    }
+
+    const nextConfirmedMissingCats = reconciled.invalidCategory ? [reconciled.categoryId] : [];
+    const nextConfirmedMissingPools = reconciled.splits
+      .filter((r) => invalidSplitSet.has(r.id))
+      .map((r) => r.targetPoolId);
+    setConfirmedMissingCategoryIds(nextConfirmedMissingCats);
+    setConfirmedMissingPoolIds(nextConfirmedMissingPools);
+
+    setMeta({
+      ...res,
+      categories: mergedCategories,
+      budgets: mergedBudgets,
+    });
+    onTodaySynced?.(res.today);
+    setAccountingDate(reconciled.accountingDate);
+    setSelectedBudgetIds(reconciled.selectedBudgetIds);
+    setSplits(reconciled.splits);
+    setRefundExpenseId(reconciled.refundExpenseId);
+    if (reconciled.removedBudgetIds.length > 0) {
+      setRemovedBudgetNotice(
+        `有 ${reconciled.removedBudgetIds.length} 个已勾选的预算已在其他窗口被删除并自动取消勾选，其余草稿已保留。`,
+      );
+    }
+  }
+
   async function loadMeta(): Promise<void> {
     const seq = metaSeqRef.current + 1;
     metaSeqRef.current = seq;
     setLoadingMeta(true);
+    setIncomePageBudgets(null);
     setError(null);
+    setRemovedBudgetNotice(null);
+    const requested: QuickEntryMetaRequestSnapshot = {
+      categoryId: categoryIdRef.current,
+      selectedBudgetIds: [...selectedBudgetIdsRef.current],
+      splitPoolIds: splitsRef.current.map((s) => s.targetPoolId).filter(Boolean),
+      refundExpenseId: initialRefundExpenseId ?? "",
+    };
     try {
-      const res = await ipc.getQuickEntryMeta(initialRefundExpenseId);
+      const res = await ipc.getQuickEntryMeta(
+        initialRefundExpenseId,
+        requested.categoryId || null,
+        requested.selectedBudgetIds,
+        requested.splitPoolIds,
+      );
       if (!mountedRef.current || metaSeqRef.current !== seq) return;
-      setMeta(res);
-      onTodaySynced?.(res.today);
-      setAccountingDate((prev) =>
-        resolveQuickEntryDate(prev, res.today, dateTouchedRef.current),
-      );
-      setSplits((prev) =>
-        prev.length > 0
-          ? prev
-          : [
-              {
-                id: "split-1",
-                targetPoolId: res.savings_pool_id,
-                amountYuan: "",
-              },
-            ],
-      );
-      if (initialRefundExpenseId) {
-        setRefundExpenseId(initialRefundExpenseId);
-      } else if (res.refundable_expenses.length > 0) {
-        setRefundExpenseId((prev) =>
-          prev && res.refundable_expenses.some((x) => x.id === prev)
-            ? prev
-            : res.refundable_expenses[0].id,
-        );
-      }
+      initialLoadedRef.current = true;
+      applyReconciledMeta(res, requested);
       setLoadingMeta(false);
       setTimeout(() => {
         if (mountedRef.current) amountInputRef.current?.focus();
@@ -167,14 +588,73 @@ export function QuickEntryModal({
     }
   }
 
+  async function refreshMetaInPlace(): Promise<void> {
+    if (!mountedRef.current || submittingRef.current || modalOverlayActiveRef.current) return;
+    const seq = metaSeqRef.current + 1;
+    metaSeqRef.current = seq;
+    const requested: QuickEntryMetaRequestSnapshot = {
+      categoryId: categoryIdRef.current,
+      selectedBudgetIds: [...selectedBudgetIdsRef.current],
+      splitPoolIds: splitsRef.current.map((s) => s.targetPoolId).filter(Boolean),
+      refundExpenseId: refundExpenseIdRef.current || initialRefundExpenseId || "",
+    };
+    try {
+      const res = await ipc.getQuickEntryMeta(
+        requested.refundExpenseId || null,
+        requested.categoryId || null,
+        requested.selectedBudgetIds,
+        requested.splitPoolIds,
+      );
+      if (
+        !mountedRef.current ||
+        metaSeqRef.current !== seq ||
+        submittingRef.current ||
+        modalOverlayActiveRef.current
+      ) {
+        return;
+      }
+      initialLoadedRef.current = true;
+      applyReconciledMeta(res, requested);
+    } catch {
+      // N5: Silent background refresh failure must preserve existing metadata and user draft.
+    }
+  }
+
   useEffect(() => {
     void loadMeta();
   }, [initialRefundExpenseId]);
 
+  useEffect(() => {
+    if (syncTrigger > 0 && initialLoadedRef.current) {
+      void refreshMetaInPlace();
+    }
+  }, [syncTrigger]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (initialLoadedRef.current) {
+        void refreshMetaInPlace();
+      }
+    };
+    const onVisibility = () => {
+      if (!document.hidden && initialLoadedRef.current) {
+        void refreshMetaInPlace();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   useEscapeLayer(true, () => {
     if (submitting) return;
     if (pendingPlan) {
+      retryCacheRef.current.clearIfUncommitted();
       setPendingPlan(null);
+      setError(null);
     } else if (retroPreview) {
       setRetroPreview(null);
       setRetroSelections({});
@@ -185,6 +665,7 @@ export function QuickEntryModal({
   });
 
   function toggleBudget(budgetId: string): void {
+    setRemovedBudgetNotice(null);
     setSelectedBudgetIds((prev) =>
       prev.includes(budgetId)
         ? prev.filter((id) => id !== budgetId)
@@ -244,9 +725,6 @@ export function QuickEntryModal({
     setError(null);
     setSubmitting(true);
     try {
-      let prepareFn: () => Promise<PreparedMutationDto>;
-      let signature: string;
-
       if (tab === "expense") {
         const expReq: ExpenseRequest = {
           amount_yuan: amountYuan,
@@ -255,31 +733,59 @@ export function QuickEntryModal({
           budget_ids: selectedBudgetIds,
           note,
         };
-        const touchesArchived = selectedBudgetIds.some((bid) => {
-          const b = meta.budgets.find((x) => x.id === bid);
-          return b && b.status === "archived";
+        const touchesArchived = expenseTouchesArchivedBudget(
+          selectedBudgetIds,
+          meta.budgets,
+          knownBudgetsByIdRef.current,
+        );
+        const signature = buildQuickEntrySignature({
+          tab: "expense",
+          expReq,
+          repls: [],
         });
-        if (touchesArchived) {
-          const prev = await ipc.previewExpenseRetroactive(expReq);
-          if (!mountedRef.current) return;
-          if (!prev.is_feasible || prev.requires_replacement_selection) {
-            setRetroPreview({ req: expReq, preview: prev });
-            setRetroSelections({});
-            setSubmitting(false);
-            return;
-          }
-          signature = JSON.stringify({ tab, expReq, rev: prev.revision });
-          prepareFn = () =>
-            ipc.prepareExpenseRetroactive({
-              expense: expReq,
-              replacement_selections: [],
-              expected_revision: prev.revision,
-            });
-        } else {
-          signature = JSON.stringify({ tab, expReq });
-          prepareFn = () => ipc.prepareExpense(expReq);
+        const outcome = await submitQuickEntryExpenseWithFallback({
+          cache: retryCacheRef.current,
+          expReq,
+          touchesArchived,
+          makeExpenseKey: () => generateIdempotencyKey("qe-expense"),
+          makeRetroKey: () => generateIdempotencyKey("qe-retro"),
+          saveExpense: (req, key) => ipc.saveExpense(req, key),
+          previewRetroactive: (req) => ipc.previewExpenseRetroactive(req),
+          saveExpenseRetroactive: (req, key) => ipc.saveExpenseRetroactive(req, key),
+          commit: async (dto, key, confirmed) => {
+            await ipc.commitPlan(dto.plan_token, key, confirmed);
+          },
+          onInteractivePreview: (prev) => {
+            if (mountedRef.current) {
+              setRetroPreview({ req: expReq, preview: prev });
+              setRetroSelections({});
+              setSubmitting(false);
+            }
+          },
+          onNeedsConfirmation: (dto, idempotencyKey) => {
+            if (mountedRef.current) {
+              setPendingPlan({ dto, idempotencyKey, signature });
+              setSubmitting(false);
+            }
+          },
+        });
+        if (
+          !mountedRef.current ||
+          outcome === "needs_confirmation" ||
+          outcome === "needs_preview"
+        ) {
+          return;
         }
-      } else if (tab === "income") {
+        await onCommitted();
+        if (!mountedRef.current) return;
+        onClose();
+        return;
+      }
+
+      let executeFn: (key: string) => ReturnType<typeof ipc.saveIncome>;
+      let signature: string;
+
+      if (tab === "income") {
         const incReq = {
           amount_yuan: amountYuan,
           accounting_date: accountingDate,
@@ -290,8 +796,8 @@ export function QuickEntryModal({
           })),
           note,
         };
-        signature = JSON.stringify({ tab, incReq });
-        prepareFn = () => ipc.prepareIncome(incReq);
+        signature = buildQuickEntrySignature({ tab: "income", incReq });
+        executeFn = (key) => ipc.saveIncome(incReq, key);
       } else {
         const matched = meta.refundable_expenses.find((x) => x.id === refundExpenseId);
         if (!matched) {
@@ -303,22 +809,22 @@ export function QuickEntryModal({
           accounting_date: accountingDate,
           note,
         };
-        signature = JSON.stringify({ tab, refReq });
-        prepareFn = () => ipc.prepareRefund(refReq);
+        signature = buildQuickEntrySignature({ tab: "refund", refReq });
+        executeFn = (key) => ipc.saveRefund(refReq, key);
       }
 
-      const outcome = await submitWithRetry({
+      const outcome = await submitSingleStepWithRetry({
         cache: retryCacheRef.current,
         signature,
         makeIdempotencyKey: () => generateIdempotencyKey(`qe-${tab}`),
-        prepare: prepareFn,
+        execute: (key) => executeFn(key),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
         allowAutoReprepareOnStale: true,
         onNeedsConfirmation: (dto, idempotencyKey) => {
           if (mountedRef.current) {
-            setPendingPlan({ dto, idempotencyKey });
+            setPendingPlan({ dto, idempotencyKey, signature });
             setSubmitting(false);
           }
         },
@@ -339,31 +845,67 @@ export function QuickEntryModal({
     setSubmitting(true);
     setError(null);
     try {
-      const repls = toPoolReplacementsRequests(
-        retroPreview.preview.recovery_previews,
-        retroSelections,
+      const repls = canonicalizePoolReplacements(
+        toPoolReplacementsRequests(
+          retroPreview.preview.recovery_previews,
+          retroSelections,
+        ),
       );
-      const prepared = await ipc.prepareExpenseRetroactive({
-        expense: retroPreview.req,
-        replacement_selections: repls,
-        expected_revision: retroPreview.preview.revision,
+      const signature = buildQuickEntrySignature({
+        tab: "expense",
+        expReq: retroPreview.req,
+        repls,
       });
-      if (!mountedRef.current) return;
-      const idempotencyKey = generateIdempotencyKey("qe-retro");
+      const outcome = await submitSingleStepWithRetry({
+        cache: retryCacheRef.current,
+        signature,
+        makeIdempotencyKey: () => generateIdempotencyKey("qe-retro"),
+        expectedRevision: retroPreview.preview.revision,
+        execute: (key, expectedRevision) =>
+          ipc.saveExpenseRetroactive(
+            {
+              expense: retroPreview.req,
+              replacement_selections: repls,
+              expected_revision: expectedRevision,
+            },
+            key,
+          ),
+        commit: async (dto, key, confirmed) => {
+          await ipc.commitPlan(dto.plan_token, key, confirmed);
+        },
+        allowAutoReprepareOnStale: false,
+        onNeedsConfirmation: (dto, idempotencyKey) => {
+          if (mountedRef.current) {
+            setPendingPlan({ dto, idempotencyKey, signature });
+            setSubmitting(false);
+          }
+        },
+      });
+      if (!mountedRef.current || outcome === "needs_confirmation") return;
       setRetroPreview(null);
       setRetroSelections({});
-      if (prepared.requires_confirmation) {
-        setPendingPlan({ dto: prepared, idempotencyKey });
-        setSubmitting(false);
-        return;
-      }
-      await ipc.commitPlan(prepared.plan_token, idempotencyKey, false);
-      if (!mountedRef.current) return;
       await onCommitted();
       if (!mountedRef.current) return;
       onClose();
     } catch (err) {
       if (!mountedRef.current) return;
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code: unknown }).code)
+          : "";
+      if (code === "STALE_PLAN") {
+        // Guaranteed uncommitted: clear stale token and refresh lot preview for re-confirmation.
+        retryCacheRef.current.clear();
+        try {
+          const refreshed = await ipc.previewExpenseRetroactive(retroPreview.req);
+          if (mountedRef.current) {
+            setRetroPreview({ req: retroPreview.req, preview: refreshed });
+            setRetroSelections({});
+          }
+        } catch {
+          // Keep existing preview and surface original error below.
+        }
+      }
       setError(formatIpcError(err));
       setSubmitting(false);
     }
@@ -374,13 +916,19 @@ export function QuickEntryModal({
     setSubmitting(true);
     setError(null);
     try {
-      await ipc.commitPlan(
-        pendingPlan.dto.plan_token,
-        pendingPlan.idempotencyKey,
-        true,
-      );
+      await commitConfirmedWithRetry({
+        cache: retryCacheRef.current,
+        dto: pendingPlan.dto,
+        idempotencyKey: pendingPlan.idempotencyKey,
+        signature: pendingPlan.signature,
+        commit: async (dto, key, confirmed) => {
+          await ipc.commitPlan(dto.plan_token, key, confirmed);
+        },
+      });
       if (!mountedRef.current) return;
       setPendingPlan(null);
+      setRetroPreview(null);
+      setRetroSelections({});
       await onCommitted();
       if (!mountedRef.current) return;
       onClose();
@@ -395,12 +943,48 @@ export function QuickEntryModal({
   const selectedRefundExpense = meta?.refundable_expenses.find(
     (x) => x.id === refundExpenseId,
   );
+  // W16: Exclude archived budgets from new income allocation dropdown.
+  const incomeTargetBudgets = meta?.budgets.filter((b) => b.status !== "archived") ?? [];
+  const confirmedMissingCatSet = new Set(confirmedMissingCategoryIds);
+  const confirmedMissingPoolSet = new Set(confirmedMissingPoolIds);
+  const hasInvalidCategory =
+    meta !== null &&
+    categoryId !== "" &&
+    confirmedMissingCatSet.has(categoryId) &&
+    !meta.categories.some((c) => c.id === categoryId);
+  const incomeKnownList = [...incomeKnownByPool.values()];
+  const validIncomePoolIds = new Set<string>(
+    meta
+      ? [
+          meta.savings_pool_id,
+          meta.unallocated_pool_id,
+          ...incomeTargetBudgets.map((b) => b.pool_id),
+          ...incomeKnownList.filter((b) => b.status !== "archived").map((b) => b.pool_id),
+        ]
+      : [],
+  );
+  const archivedIncomePoolIds = new Set<string>(
+    meta
+      ? [
+          ...meta.budgets.filter((b) => b.status === "archived").map((b) => b.pool_id),
+          ...incomeKnownList.filter((b) => b.status === "archived").map((b) => b.pool_id),
+        ]
+      : [],
+  );
+  const isIncomePoolInvalid = (poolId: string): boolean => {
+    if (meta === null || validIncomePoolIds.has(poolId)) return false;
+    return archivedIncomePoolIds.has(poolId) || confirmedMissingPoolSet.has(poolId);
+  };
+  const hasInvalidIncomeTarget =
+    meta !== null && splits.some((row) => isIncomePoolInvalid(row.targetPoolId));
   const submitAllowed = canSubmitQuickEntry(
     tab,
     meta !== null,
     loadingMeta,
     submitting,
     Boolean(selectedRefundExpense),
+    hasInvalidCategory,
+    hasInvalidIncomeTarget,
   );
   const maxDate = meta?.today || defaultDate || undefined;
   const minDate =
@@ -413,9 +997,6 @@ export function QuickEntryModal({
     retroPreview.preview.recovery_previews.every((rp) =>
       isRecoverySelectionSatisfied(rp, retroSelections[rp.target_pool_id]),
     );
-
-  // W16: Exclude archived budgets from new income allocation dropdown.
-  const incomeTargetBudgets = meta?.budgets.filter((b) => b.status !== "archived") ?? [];
 
   return (
     <>
@@ -506,7 +1087,10 @@ export function QuickEntryModal({
                   onClick={() => {
                     if (submitting) return;
                     setTab("expense");
+                    setIncomePageBudgets(null);
                     setError(null);
+                    setRemovedBudgetNotice(null);
+                    if (meta) void refreshMetaInPlace();
                   }}
                 >
                   支出
@@ -521,6 +1105,8 @@ export function QuickEntryModal({
                     if (submitting) return;
                     setTab("income");
                     setError(null);
+                    setRemovedBudgetNotice(null);
+                    if (meta) void refreshMetaInPlace();
                   }}
                 >
                   收入
@@ -534,7 +1120,10 @@ export function QuickEntryModal({
                   onClick={() => {
                     if (submitting) return;
                     setTab("refund");
+                    setIncomePageBudgets(null);
                     setError(null);
+                    setRemovedBudgetNotice(null);
+                    if (meta) void refreshMetaInPlace();
                   }}
                 >
                   退款
@@ -592,7 +1181,11 @@ export function QuickEntryModal({
                     <div class="field">
                       <span class="field-label">关联原支出</span>
                       {meta.refundable_expenses.length === 0 ? (
-                        <div class="alert alert-info">当前没有可退款的支出记录。</div>
+                        <div class={refundExpenseId !== "" ? "alert alert-warning" : "alert alert-info"}>
+                          {refundExpenseId !== ""
+                            ? "原选中的支出已不可退或已被删除，当前没有可退款的支出记录。"
+                            : "当前没有可退款的支出记录。"}
+                        </div>
                       ) : (
                         <>
                           <select
@@ -636,18 +1229,37 @@ export function QuickEntryModal({
                   {tab !== "refund" && (
                     <label class="field">
                       <span class="field-label">分类（选填）</span>
-                      <select
-                        class="input"
-                        value={categoryId}
-                        onChange={(e) => setCategoryId((e.currentTarget as HTMLSelectElement).value)}
-                      >
-                        <option value="">未分类</option>
-                        {meta.categories.map((cat) => (
-                          <option key={cat.id} value={cat.id}>
-                            {cat.name}
-                          </option>
-                        ))}
-                      </select>
+                      <BoundedCategorySelect
+                        value={hasInvalidCategory ? "__invalid__" : categoryId}
+                        onChange={(val) => setCategoryId(val)}
+                        onSelectItem={(item) => {
+                          if (!item) return;
+                          knownCategoriesByIdRef.current.set(item.id, item);
+                          setConfirmedMissingCategoryIds((prev) =>
+                            prev.filter((id) => id !== item.id),
+                          );
+                          setMeta((prev) =>
+                            prev
+                              ? { ...prev, categories: mergePinnedCategories(prev.categories, [item]) }
+                              : prev,
+                          );
+                        }}
+                        initialItems={meta.categories}
+                        initialTotalCount={meta.categories_total_count ?? meta.categories.length}
+                        initialHasMore={meta.categories_has_more ?? false}
+                        emptyOptionLabel="未分类"
+                        invalidOption={
+                          hasInvalidCategory
+                            ? { value: "__invalid__", label: "原选中的分类已删除，请重新选择" }
+                            : undefined
+                        }
+                        disabled={submitting}
+                      />
+                      {hasInvalidCategory && (
+                        <div class="alert alert-warning">
+                          原选中的分类已在其他窗口被删除，请重新选择或改为“未分类”后再保存。
+                        </div>
+                      )}
                     </label>
                   )}
 
@@ -657,12 +1269,27 @@ export function QuickEntryModal({
                         <span class="field-label">关联预算（选填，可多选）</span>
                         <span class="hint-text">多选时每个预算全额独立扣减</span>
                       </div>
+                      {removedBudgetNotice && (
+                        <div class="alert alert-warning">{removedBudgetNotice}</div>
+                      )}
                       {meta.budgets.length === 0 ? (
                         <div class="hint-text">暂无可用预算，可在“预算”页创建。</div>
                       ) : (
-                        <div class="budget-select-grid" role="group" aria-label="关联预算多选">
-                          {meta.budgets.map((budget) => {
-                            const checked = selectedBudgetIds.includes(budget.id);
+                        <BoundedBudgetMultiSelect
+                          ariaLabel="关联预算多选"
+                          selectedBudgetIds={selectedBudgetIds}
+                          onToggle={toggleBudget}
+                          onKnownBudgetsChange={(loaded) => {
+                            for (const b of loaded) {
+                              knownBudgetsByIdRef.current.set(b.id, b);
+                            }
+                          }}
+                          initialItems={meta.budgets}
+                          initialTotalCount={meta.budgets_total_count ?? meta.budgets.length}
+                          initialHasMore={meta.budgets_has_more ?? false}
+                          includeArchived={true}
+                          disabled={submitting}
+                          getCardState={(budget, checked) => {
                             const archivedOutOfRange =
                               budget.status === "archived" &&
                               accountingDate !== "" &&
@@ -670,49 +1297,16 @@ export function QuickEntryModal({
                                 accountingDate > budget.end_date);
                             const willClawback =
                               budget.status === "archived" && !archivedOutOfRange;
-                            return (
-                              <button
-                                key={budget.id}
-                                type="button"
-                                role="checkbox"
-                                aria-checked={checked}
-                                disabled={archivedOutOfRange && !checked}
-                                class={
-                                  checked
-                                    ? "budget-check-card budget-check-card-selected"
-                                    : "budget-check-card"
-                                }
-                                onClick={() => toggleBudget(budget.id)}
-                              >
-                                <span class={checked ? "check-box check-box-checked" : "check-box"}>
-                                  {checked && <IconCheck />}
-                                </span>
-                                <span class="budget-check-body">
-                                  <span class="budget-check-top">
-                                    <span class="budget-check-name">{budget.name}</span>
-                                    <span
-                                      class={
-                                        checked
-                                          ? "state-pill state-pill-selected"
-                                          : "state-pill state-pill-idle"
-                                      }
-                                    >
-                                      {checked ? "已关联" : "未关联"}
-                                    </span>
-                                  </span>
-                                  <span class="budget-check-meta">
-                                    {`${budget.start_date}~${budget.end_date} · ${formatBudgetStatusLabel(budget.status)} · 余额 ${formatYuan(budget.balance_cents)}`}
-                                    {willClawback
-                                      ? "（将触发归档追溯修正）"
-                                      : archivedOutOfRange
-                                        ? "（日期超期不可关联）"
-                                        : ""}
-                                  </span>
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
+                            return {
+                              disabled: archivedOutOfRange && !checked,
+                              metaSuffix: willClawback
+                                ? "（将触发归档追溯修正）"
+                                : archivedOutOfRange
+                                  ? "（日期超期不可关联）"
+                                  : "",
+                            };
+                          }}
+                        />
                       )}
                     </div>
                   )}
@@ -726,27 +1320,67 @@ export function QuickEntryModal({
                           <span>添加拆分</span>
                         </button>
                       </div>
+                      <BoundedIncomeBudgetToolbar
+                        totalCount={meta.budgets_total_count ?? meta.budgets.length}
+                        hasMore={meta.budgets_has_more ?? false}
+                        includeArchived={false}
+                        selectedPoolIds={splits.map((s) => s.targetPoolId).filter(Boolean)}
+                        disabled={submitting}
+                        onLoaded={(pageItems, selectedItems) => {
+                          for (const b of pageItems) {
+                            knownBudgetsByIdRef.current.set(b.id, b);
+                          }
+                          for (const b of selectedItems) {
+                            knownBudgetsByIdRef.current.set(b.id, b);
+                          }
+                          setIncomePageBudgets(pageItems);
+                          setIncomeKnownByPool((prev) => {
+                            const next = new Map(prev);
+                            for (const b of pageItems) next.set(b.pool_id, b);
+                            for (const b of selectedItems) next.set(b.pool_id, b);
+                            return next;
+                          });
+                        }}
+                      />
                       <div class="split-list">
-                        {splits.map((row) => (
-                          <div key={row.id} class="split-row">
-                            <select
-                              class="input"
-                              aria-label="分配目标"
-                              value={row.targetPoolId}
-                              onChange={(e) =>
-                                updateSplit(row.id, {
-                                  targetPoolId: (e.currentTarget as HTMLSelectElement).value,
-                                })
-                              }
-                            >
-                              <option value={meta.savings_pool_id}>储蓄资金池</option>
-                              <option value={meta.unallocated_pool_id}>未分配资金池</option>
-                              {incomeTargetBudgets.map((b) => (
-                                <option key={b.pool_id} value={b.pool_id}>
-                                  {`预算：${b.name}（${b.start_date}~${b.end_date} · ${formatBudgetStatusLabel(b.status)}）`}
-                                </option>
-                              ))}
-                            </select>
+                        {splits.map((row) => {
+                          const isInvalidRow = isIncomePoolInvalid(row.targetPoolId);
+                          const rowBudgets = buildIncomeSplitRowBudgets({
+                            baseBudgets: meta.budgets,
+                            searchPageBudgets: incomePageBudgets,
+                            knownBudgetsByPoolId: incomeKnownByPool,
+                            rowTargetPoolId: row.targetPoolId,
+                            savingsPoolId: meta.savings_pool_id,
+                            unallocatedPoolId: meta.unallocated_pool_id,
+                            includeArchivedForSelected: false,
+                          });
+                          return (
+                            <div key={row.id} class="split-row">
+                              <select
+                                class="input"
+                                aria-label="分配目标"
+                                value={isInvalidRow ? "__invalid__" : row.targetPoolId}
+                                onChange={(e) => {
+                                  const nextPoolId = (e.currentTarget as HTMLSelectElement).value;
+                                  setConfirmedMissingPoolIds((prev) =>
+                                    prev.filter((id) => id !== nextPoolId),
+                                  );
+                                  updateSplit(row.id, { targetPoolId: nextPoolId });
+                                }}
+                              >
+                                {isInvalidRow && (
+                                  <option value="__invalid__" disabled>
+                                    原分配目标已归档或删除，请重新选择
+                                  </option>
+                                )}
+                                <option value={meta.savings_pool_id}>储蓄资金池</option>
+                                <option value={meta.unallocated_pool_id}>未分配资金池</option>
+                                {rowBudgets.map((b) => (
+                                  <option key={b.pool_id} value={b.pool_id}>
+                                    {formatBudgetOptionLabel(b, rowBudgets, "预算：")}
+                                  </option>
+                                ))}
+                              </select>
                             <input
                               type="text"
                               inputMode="decimal"
@@ -768,19 +1402,25 @@ export function QuickEntryModal({
                             >
                               填剩余
                             </button>
-                            {splits.length > 1 && (
-                              <button
-                                type="button"
-                                class="icon-btn"
-                                aria-label="移除该拆分"
-                                onClick={() => removeSplitRow(row.id)}
-                              >
-                                <IconClose className="icon-sm" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
+                              {splits.length > 1 && (
+                                <button
+                                  type="button"
+                                  class="icon-btn"
+                                  aria-label="移除该拆分"
+                                  onClick={() => removeSplitRow(row.id)}
+                                >
+                                  <IconClose className="icon-sm" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
+                      {hasInvalidIncomeTarget && (
+                        <div class="alert alert-warning">
+                          部分收入分配目标已归档或删除，请重新选择后再保存。
+                        </div>
+                      )}
                       {splitSummary && (
                         <div class={splitSummary.matched ? "hint-text text-income" : "hint-text"}>
                           {splitSummary.text}
@@ -825,6 +1465,8 @@ export function QuickEntryModal({
           errorMessage={error}
           onCancel={() => {
             if (submitting) return;
+            // R16 + H1: Clear only if commit was never dispatched; preserve unknown-outcome retries.
+            retryCacheRef.current.clearIfUncommitted();
             setPendingPlan(null);
             setError(null);
           }}

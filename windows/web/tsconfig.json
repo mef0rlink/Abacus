@@ -13,5 +13,5 @@
     "noUnusedParameters": true
   },
   "include": ["src"],
-  "exclude": ["src/theme_and_motion.test.ts"]
+  "exclude": ["src/theme_and_motion.test.ts", "src/stage4_ux_perf.test.ts", "src/stage5_h6_options.test.ts"]
 }

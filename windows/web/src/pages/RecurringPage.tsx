@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { ListPaginationBar } from "../components/ListPaginationBar";
+import {
+  BoundedBudgetMultiSelect,
+  BoundedCategorySelect,
+} from "../components/OptionPickers";
 import { OverdraftConfirmDialog } from "../components/OverdraftConfirmDialog";
-import { IconCheck, IconClose, IconPlus } from "../components/SvgIcons";
+import { IconClose, IconPlus } from "../components/SvgIcons";
 import { formatIpcError, ipc } from "../ipc/client";
 import type {
   PreparedMutationDto,
@@ -9,23 +14,32 @@ import type {
   RecurringExecutionMode,
   RecurringOccurrenceDto,
   RecurringRuleDto,
+  RecurringRuleRequest,
   RecurringView,
+  UpdateRecurringRulePreviewDto,
+  UpdateRecurringRuleRequest,
 } from "../ipc/types";
 import { useEscapeLayer } from "../utils/escStack";
 import {
-  formatBudgetStatusLabel,
   formatPlainYuan,
   formatYuan,
   generateIdempotencyKey,
 } from "../utils/format";
-import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
+import {
+  commitConfirmedWithRetry,
+  RetryIntentCache,
+  submitWithRetry,
+} from "../utils/retryIntent";
 
 interface RecurringPageProps {
   data: RecurringView | null;
   today: string;
+  rulesKeyword?: string;
   loading: boolean;
   error: string | null;
   onRefresh: () => Promise<void>;
+  onPendingPageChange?: (offset: number) => void;
+  onRulesQueryChange?: (keyword: string, offset: number) => void;
   onModalOpenChange?: (open: boolean) => void;
 }
 
@@ -62,12 +76,149 @@ function statusLabel(status: RecurringOccurrenceDto["status"]): string {
   }
 }
 
+export function buildRecurringEditDraftSignature(params: {
+  ruleId: string;
+  name: string;
+  amountYuan: string;
+  cadence: RecurringCadence;
+  executionMode: RecurringExecutionMode;
+  startDate: string;
+  categoryId: string | null;
+  budgetIds: string[];
+  note: string;
+  isEnabled: boolean;
+}): string {
+  return JSON.stringify({
+    ruleId: params.ruleId,
+    name: params.name.trim(),
+    amountYuan: params.amountYuan.trim(),
+    cadence: params.cadence,
+    executionMode: params.executionMode,
+    startDate: params.startDate,
+    categoryId: params.categoryId || null,
+    budgetIds: [...params.budgetIds],
+    note: params.note.trim(),
+    isEnabled: params.isEnabled,
+  });
+}
+
+export function buildUpdateRecurringRulePayload(params: {
+  basePayload: Omit<UpdateRecurringRuleRequest, "backfill_past_due" | "confirmed_preview_digest">;
+  draftSignature: string;
+  preview: UpdateRecurringRulePreviewDto | null;
+  previewSignature: string | null;
+  confirmBackfill: boolean;
+}): UpdateRecurringRuleRequest {
+  const previewValid =
+    params.preview !== null &&
+    params.previewSignature === params.draftSignature &&
+    params.preview.backfill_candidate_count > 0 &&
+    params.confirmBackfill;
+  return {
+    ...params.basePayload,
+    backfill_past_due: previewValid,
+    confirmed_preview_digest: previewValid ? params.preview!.preview_digest : null,
+  };
+}
+
+const DEFINITELY_UNCOMMITTED_RECURRING_CREATE_ERRORS = new Set([
+  "DATABASE_LOCKED",
+  "EMPTY_NAME",
+  "INVALID_AMOUNT",
+  "AMOUNT_OVERFLOW",
+  "INVALID_DATE",
+  "INVALID_RECURRING_RULE",
+  "DUPLICATE_BUDGET_LINK",
+  "EMPTY_IDEMPOTENCY_KEY",
+  "IDEMPOTENCY_CONFLICT",
+]);
+
+export function buildRecurringCreateSignature(
+  payload: Omit<RecurringRuleRequest, "idempotency_key">,
+): string {
+  return JSON.stringify({
+    op: "create_recurring_rule",
+    name: payload.name.trim(),
+    amount_yuan: payload.amount_yuan.trim(),
+    cadence: payload.cadence,
+    execution_mode: payload.execution_mode,
+    start_date: payload.start_date,
+    category_id: payload.category_id || null,
+    budget_ids: [...payload.budget_ids],
+    note: payload.note.trim(),
+    is_enabled: payload.is_enabled,
+  });
+}
+
+export async function submitCreateRecurringRuleWithRetry(opts: {
+  cache: RetryIntentCache;
+  payload: Omit<RecurringRuleRequest, "idempotency_key">;
+  makeIdempotencyKey: () => string;
+  create: (req: RecurringRuleRequest) => Promise<RecurringRuleDto>;
+}): Promise<RecurringRuleDto> {
+  const signature = buildRecurringCreateSignature(opts.payload);
+  const existing = opts.cache.get(signature);
+  const idempotencyKey = existing ? existing.idempotencyKey : opts.makeIdempotencyKey();
+  opts.cache.set({
+    signature,
+    dto: null,
+    idempotencyKey,
+    commitAttempted: true,
+    confirmedAttempted: false,
+  });
+  try {
+    const result = await opts.create({
+      ...opts.payload,
+      idempotency_key: idempotencyKey,
+    });
+    opts.cache.clear();
+    return result;
+  } catch (err) {
+    const code =
+      err && typeof err === "object" && "code" in err
+        ? String((err as { code: unknown }).code)
+        : "";
+    if (DEFINITELY_UNCOMMITTED_RECURRING_CREATE_ERRORS.has(code)) {
+      opts.cache.clear();
+    }
+    throw err;
+  }
+}
+
+export function getRecurringEditPreviewNotice(preview: UpdateRecurringRulePreviewDto): {
+  emptyMessage: string | null;
+  truncatedMessage: string | null;
+} {
+  const truncatedMessage =
+    preview.backfill_truncated_before_window_count > 0
+      ? `另有 ${preview.backfill_truncated_before_window_count} 笔超出 366 天窗口，保存后可在规则卡片分批追补。`
+      : null;
+  const emptyMessage =
+    preview.backfill_candidate_count === 0
+      ? preview.backfill_truncated_before_window_count > 0
+        ? "366 天回看窗口内无待补记项，保存后修改仅影响未来。"
+        : "无待补记的历史到期项，保存后仅影响未来。"
+      : null;
+  return { emptyMessage, truncatedMessage };
+}
+
+export function isStaleRecurringConfirmationError(err: unknown): boolean {
+  const code =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code: unknown }).code)
+      : "";
+  return code === "STALE_PLAN" || code === "RECURRING_OCCURRENCE_ALREADY_PROCESSED";
+}
+
 export function RecurringPage({
   data,
   today,
+  rulesKeyword = "",
   loading,
   error,
   onRefresh,
+  onPendingPageChange,
+  onRulesQueryChange,
   onModalOpenChange,
 }: RecurringPageProps) {
   const [formOpen, setFormOpen] = useState(false);
@@ -90,11 +241,16 @@ export function RecurringPage({
   const [budgetIds, setBudgetIds] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [isEnabled, setIsEnabled] = useState(true);
+  const [editPreview, setEditPreview] = useState<UpdateRecurringRulePreviewDto | null>(null);
+  const [editPreviewSignature, setEditPreviewSignature] = useState<string | null>(null);
+  const [confirmBackfill, setConfirmBackfill] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const retryCacheRef = useRef(new RetryIntentCache());
+  const createRetryCacheRef = useRef(new RetryIntentCache());
 
   const anyModalOpen = formOpen || deletingRule !== null || pendingConfirm !== null;
 
@@ -116,6 +272,7 @@ export function RecurringPage({
 
   useEscapeLayer(formOpen, () => {
     if (!busy) {
+      createRetryCacheRef.current.clear();
       setFormOpen(false);
       setEditingRule(null);
       setLocalError(null);
@@ -140,6 +297,7 @@ export function RecurringPage({
   });
 
   function openCreate(): void {
+    createRetryCacheRef.current.clear();
     setEditingRule(null);
     setName("");
     setAmountYuan("");
@@ -152,6 +310,9 @@ export function RecurringPage({
     setBudgetIds([]);
     setNote("");
     setIsEnabled(true);
+    setEditPreview(null);
+    setEditPreviewSignature(null);
+    setConfirmBackfill(false);
     setLocalError(null);
     setFormOpen(true);
     setModalState(true);
@@ -170,15 +331,22 @@ export function RecurringPage({
     setBudgetIds(rule.budget_ids);
     setNote(rule.note);
     setIsEnabled(rule.is_enabled);
+    setEditPreview(null);
+    setEditPreviewSignature(null);
+    setConfirmBackfill(false);
     setLocalError(null);
     setFormOpen(true);
     setModalState(true);
   }
 
   function closeForm(): void {
-    if (busy) return;
+    if (busy || previewLoading) return;
+    createRetryCacheRef.current.clear();
     setFormOpen(false);
     setEditingRule(null);
+    setEditPreview(null);
+    setEditPreviewSignature(null);
+    setConfirmBackfill(false);
     setLocalError(null);
     setModalState(false);
   }
@@ -189,9 +357,61 @@ export function RecurringPage({
     return { kind: "monthly", day_of_month: dayOfMonth };
   }
 
+  const currentEditDraftSignature = editingRule
+    ? buildRecurringEditDraftSignature({
+        ruleId: editingRule.id,
+        name,
+        amountYuan,
+        cadence: buildCadence(),
+        executionMode,
+        startDate,
+        categoryId: categoryId || null,
+        budgetIds,
+        note,
+        isEnabled,
+      })
+    : "";
+
+  useEffect(() => {
+    if (editPreview && editPreviewSignature !== currentEditDraftSignature) {
+      setEditPreview(null);
+      setEditPreviewSignature(null);
+      setConfirmBackfill(false);
+    }
+  }, [currentEditDraftSignature, editPreview, editPreviewSignature]);
+
+  async function handlePreviewEdit(): Promise<void> {
+    if (!editingRule || busy || previewLoading) return;
+    setPreviewLoading(true);
+    setLocalError(null);
+    const sig = currentEditDraftSignature;
+    try {
+      const preview = await ipc.previewUpdateRecurringRule({
+        rule_id: editingRule.id,
+        name: name.trim(),
+        amount_yuan: amountYuan.trim(),
+        cadence: buildCadence(),
+        execution_mode: executionMode,
+        start_date: startDate,
+        category_id: categoryId || null,
+        budget_ids: budgetIds,
+        note: note.trim(),
+        is_enabled: isEnabled,
+      });
+      if (!mountedRef.current) return;
+      setEditPreview(preview);
+      setEditPreviewSignature(sig);
+      setConfirmBackfill(false);
+    } catch (err) {
+      if (mountedRef.current) setLocalError(formatIpcError(err));
+    } finally {
+      if (mountedRef.current) setPreviewLoading(false);
+    }
+  }
+
   async function handleSaveRule(e: Event): Promise<void> {
     e.preventDefault();
-    if (busy) return;
+    if (busy || previewLoading) return;
     setBusy(true);
     setLocalError(null);
     try {
@@ -207,13 +427,28 @@ export function RecurringPage({
         is_enabled: isEnabled,
       };
       if (editingRule) {
-        await ipc.updateRecurringRule({ ...payload, rule_id: editingRule.id });
+        const updatePayload = buildUpdateRecurringRulePayload({
+          basePayload: { ...payload, rule_id: editingRule.id },
+          draftSignature: currentEditDraftSignature,
+          preview: editPreview,
+          previewSignature: editPreviewSignature,
+          confirmBackfill,
+        });
+        await ipc.updateRecurringRule(updatePayload);
       } else {
-        await ipc.createRecurringRule(payload);
+        await submitCreateRecurringRuleWithRetry({
+          cache: createRetryCacheRef.current,
+          payload,
+          makeIdempotencyKey: () => generateIdempotencyKey("rec-create"),
+          create: (req) => ipc.createRecurringRule(req),
+        });
       }
       if (!mountedRef.current) return;
       setFormOpen(false);
       setEditingRule(null);
+      setEditPreview(null);
+      setEditPreviewSignature(null);
+      setConfirmBackfill(false);
       setModalState(false);
       await onRefresh();
     } catch (err) {
@@ -260,10 +495,15 @@ export function RecurringPage({
     try {
       const outcome = await submitWithRetry({
         cache: retryCacheRef.current,
-        signature: `rec-occ:${occ.id}:${data?.revision ?? ""}`,
+        signature: `rec-occ:${occ.id}:${occ.rule_fingerprint ?? ""}:${data?.revision ?? ""}`,
         makeIdempotencyKey: () => generateIdempotencyKey(`rec-occ-${occ.id}`),
         prepare: () =>
-          ipc.prepareConfirmRecurringOccurrence(occ.id, null, data?.revision ?? null),
+          ipc.prepareConfirmRecurringOccurrence(
+            occ.id,
+            null,
+            data?.revision ?? null,
+            occ.rule_fingerprint ?? null,
+          ),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
@@ -279,9 +519,27 @@ export function RecurringPage({
       if (!mountedRef.current || outcome === "needs_confirmation") return;
       await onRefresh();
     } catch (err) {
-      setLocalError(formatIpcError(err));
+      if (isStaleRecurringConfirmationError(err)) {
+        retryCacheRef.current.clear();
+        setPendingConfirm(null);
+        setModalState(false);
+        await onRefresh();
+        if (mountedRef.current) {
+          const code =
+            err && typeof err === "object" && "code" in err
+              ? String((err as { code: unknown }).code)
+              : "";
+          setLocalError(
+            code === "STALE_PLAN"
+              ? "周期支出规则或账本已发生变化，已自动刷新最新内容，请核对后重新确认。"
+              : formatIpcError(err),
+          );
+        }
+      } else if (mountedRef.current) {
+        setLocalError(formatIpcError(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -290,14 +548,39 @@ export function RecurringPage({
     setBusy(true);
     setLocalError(null);
     try {
-      await ipc.commitPlan(pendingConfirm.dto.plan_token, pendingConfirm.idempotencyKey, true);
+      await commitConfirmedWithRetry({
+        cache: retryCacheRef.current,
+        dto: pendingConfirm.dto,
+        idempotencyKey: pendingConfirm.idempotencyKey,
+        commit: async (dto, key, confirmed) => {
+          await ipc.commitPlan(dto.plan_token, key, confirmed);
+        },
+      });
       setPendingConfirm(null);
       setModalState(false);
       await onRefresh();
     } catch (err) {
-      setLocalError(formatIpcError(err));
+      if (isStaleRecurringConfirmationError(err)) {
+        retryCacheRef.current.clear();
+        setPendingConfirm(null);
+        setModalState(false);
+        await onRefresh();
+        if (mountedRef.current) {
+          const code =
+            err && typeof err === "object" && "code" in err
+              ? String((err as { code: unknown }).code)
+              : "";
+          setLocalError(
+            code === "STALE_PLAN"
+              ? "周期支出规则或账本已发生变化，已自动刷新最新内容，请核对后重新确认。"
+              : formatIpcError(err),
+          );
+        }
+      } else if (mountedRef.current) {
+        setLocalError(formatIpcError(err));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -315,8 +598,30 @@ export function RecurringPage({
     }
   }
 
-  const enabledCount = data?.rules.filter((r) => r.is_enabled).length ?? 0;
-  const pendingCount = data?.pending_occurrences.length ?? 0;
+  async function handleCatchupHistory(rule: RecurringRuleDto): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await ipc.catchupRecurringRuleHistory(rule.id);
+      await onRefresh();
+    } catch (err) {
+      setLocalError(formatIpcError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const rulesTotalCount = data?.rules_total_count ?? data?.rules.length ?? 0;
+  const enabledCount =
+    data?.enabled_rules_count ?? data?.rules.filter((r) => r.is_enabled).length ?? 0;
+  const rulesLimit = data?.rules_limit ?? 50;
+  const rulesOffset = data?.rules_offset ?? 0;
+  const rulesHasMore = data?.rules_has_more ?? false;
+  const pendingCount = data?.pending_total_count ?? data?.pending_occurrences.length ?? 0;
+  const pendingLimit = data?.pending_limit || 30;
+  const pendingOffset = data?.pending_offset || 0;
+  const pendingHasMore = data?.pending_has_more ?? false;
 
   return (
     <>
@@ -342,7 +647,7 @@ export function RecurringPage({
           <div class="kpi-card">
             <span class="kpi-label">已启用规则</span>
             <span class="kpi-value">{`${enabledCount} 条`}</span>
-            <span class="kpi-note">{`共 ${data?.rules.length ?? 0} 条规则`}</span>
+            <span class="kpi-note">{`共 ${rulesTotalCount} 条规则`}</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">待处理到期项</span>
@@ -361,7 +666,9 @@ export function RecurringPage({
               <div class="panel">
                 <div class="panel-header">
                   <h2 class="panel-title">待处理到期项目</h2>
-                  <span class="hint-text">{`共 ${data.pending_occurrences.length} 笔`}</span>
+                  <span class="hint-text">
+                    {`共 ${pendingCount} 笔 · 当前 ${pendingOffset + 1}–${pendingOffset + data.pending_occurrences.length}`}
+                  </span>
                 </div>
                 <div class="tx-list">
                   {data.pending_occurrences.map((occ) => (
@@ -401,6 +708,16 @@ export function RecurringPage({
                     </div>
                   ))}
                 </div>
+                <ListPaginationBar
+                  totalCount={pendingCount}
+                  itemCount={data.pending_occurrences.length}
+                  limit={pendingLimit}
+                  offset={pendingOffset}
+                  hasMore={pendingHasMore}
+                  unit="笔"
+                  disabled={busy}
+                  onPageChange={(nextOffset) => onPendingPageChange?.(nextOffset)}
+                />
               </div>
             )}
 
@@ -409,6 +726,19 @@ export function RecurringPage({
                 <h2 class="panel-title">固定支出规则</h2>
                 <span class="hint-text">新建默认自动入账，也可切换为提醒后确认</span>
               </div>
+              {onRulesQueryChange && (
+                <div class="option-picker-bar">
+                  <input
+                    type="text"
+                    class="input input-compact option-picker-search"
+                    aria-label="搜索周期规则"
+                    placeholder="按名称搜索规则"
+                    value={rulesKeyword}
+                    onInput={(e) => onRulesQueryChange((e.currentTarget as HTMLInputElement).value, 0)}
+                  />
+                  <span class="hint-text">{`共 ${rulesTotalCount} 条`}</span>
+                </div>
+              )}
               {!data || data.rules.length === 0 ? (
                 <div class="empty-inline">暂无周期支出规则，点击右上角创建房租、订阅等固定支出。</div>
               ) : (
@@ -434,11 +764,30 @@ export function RecurringPage({
                           {rule.budget_names.length > 0 && (
                             <span>{`预算：${rule.budget_names.join("、")}`}</span>
                           )}
+                          {rule.schedule_effective_from &&
+                            rule.schedule_effective_from > rule.start_date && (
+                              <span>{`生效日：${rule.schedule_effective_from}`}</span>
+                            )}
                           {rule.next_due_date && (
                             <span>{`下次到期：${rule.next_due_date}`}</span>
                           )}
                         </div>
                         {rule.note && <div class="tx-note">{rule.note}</div>}
+                        {(rule.skipped_before_window_count ?? 0) > 0 && (
+                          <div class="alert alert-warning row-between">
+                            <span>
+                              {`超出 366 天自动回看窗口：${rule.skipped_before_window_start} 至 ${rule.skipped_before_window_end} 共 ${rule.skipped_before_window_count} 笔未生成`}
+                            </span>
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-sm"
+                              disabled={busy}
+                              onClick={() => void handleCatchupHistory(rule)}
+                            >
+                              分批追补较早期
+                            </button>
+                          </div>
+                        )}
                       </div>
                       <div class="tx-right-actions">
                         <strong class="tx-amount">{formatYuan(rule.amount_cents)}</strong>
@@ -475,6 +824,18 @@ export function RecurringPage({
                   ))}
                 </div>
               )}
+              {data && onRulesQueryChange && (
+                <ListPaginationBar
+                  totalCount={rulesTotalCount}
+                  itemCount={data.rules.length}
+                  limit={rulesLimit}
+                  offset={rulesOffset}
+                  hasMore={rulesHasMore}
+                  unit="条"
+                  disabled={busy || loading}
+                  onPageChange={(nextOffset) => onRulesQueryChange(rulesKeyword, nextOffset)}
+                />
+              )}
             </div>
 
             {data && data.recent_occurrences.length > 0 && (
@@ -490,8 +851,17 @@ export function RecurringPage({
                         <div class="tx-title-line">
                           <span class="badge badge-neutral">{occ.due_date}</span>
                           <span class="tx-category">{occ.rule_name}</span>
+                          <span class="badge badge-neutral">{occ.category_name}</span>
                           <span class="badge badge-neutral">{statusLabel(occ.status)}</span>
                         </div>
+                        {(occ.budget_names.length > 0 || occ.note) && (
+                          <div class="tx-meta">
+                            {occ.budget_names.length > 0 && (
+                              <span>{`预算：${occ.budget_names.join("、")}`}</span>
+                            )}
+                            {occ.note && <span>{occ.note}</span>}
+                          </div>
+                        )}
                       </div>
                       <span class="tx-amount">{formatYuan(occ.amount_cents)}</span>
                     </div>
@@ -617,72 +987,35 @@ export function RecurringPage({
                 </label>
                 <label class="field">
                   <span class="field-label">分类（选填）</span>
-                  <select
-                    class="input"
+                  <BoundedCategorySelect
                     value={categoryId}
-                    onChange={(e) => setCategoryId((e.currentTarget as HTMLSelectElement).value)}
-                  >
-                    <option value="">未分类</option>
-                    {(data?.categories ?? []).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setCategoryId(val)}
+                    initialItems={data?.categories ?? []}
+                    initialTotalCount={data?.categories_total_count ?? data?.categories.length ?? 0}
+                    initialHasMore={data?.categories_has_more ?? false}
+                    emptyOptionLabel="未分类"
+                    disabled={busy}
+                  />
                 </label>
               </div>
 
               {(data?.budgets.length ?? 0) > 0 && (
                 <div class="field">
                   <span class="field-label">关联预算（选填，可多选，全额扣减）</span>
-                  <div class="budget-select-grid" role="group" aria-label="周期支出关联预算">
-                    {(data?.budgets ?? [])
-                      .filter((b) => b.status !== "archived")
-                      .map((b) => {
-                        const checked = budgetIds.includes(b.id);
-                        return (
-                          <button
-                            key={b.id}
-                            type="button"
-                            role="checkbox"
-                            aria-checked={checked}
-                            class={
-                              checked
-                                ? "budget-check-card budget-check-card-selected"
-                                : "budget-check-card"
-                            }
-                            onClick={() =>
-                              setBudgetIds((prev) =>
-                                prev.includes(b.id)
-                                  ? prev.filter((id) => id !== b.id)
-                                  : [...prev, b.id],
-                              )
-                            }
-                          >
-                            <span class={checked ? "check-box check-box-checked" : "check-box"}>
-                              {checked && <IconCheck />}
-                            </span>
-                            <span class="budget-check-body">
-                              <span class="budget-check-top">
-                                <span class="budget-check-name">{b.name}</span>
-                                <span
-                                  class={
-                                    checked
-                                      ? "state-pill state-pill-selected"
-                                      : "state-pill state-pill-idle"
-                                  }
-                                >
-                                  {checked ? "已关联" : "未关联"}
-                                </span>
-                              </span>
-                              <span class="budget-check-meta">
-                                {`${b.start_date}~${b.end_date} · ${formatBudgetStatusLabel(b.status)}`}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      })}
-                  </div>
+                  <BoundedBudgetMultiSelect
+                    ariaLabel="周期支出关联预算"
+                    selectedBudgetIds={budgetIds}
+                    onToggle={(bid) =>
+                      setBudgetIds((prev) =>
+                        prev.includes(bid) ? prev.filter((id) => id !== bid) : [...prev, bid],
+                      )
+                    }
+                    initialItems={(data?.budgets ?? []).filter((b) => b.status !== "archived")}
+                    initialTotalCount={data?.budgets_total_count ?? data?.budgets.length ?? 0}
+                    initialHasMore={data?.budgets_has_more ?? false}
+                    includeArchived={false}
+                    disabled={busy}
+                  />
                 </div>
               )}
 
@@ -703,15 +1036,106 @@ export function RecurringPage({
                   checked={isEnabled}
                   onChange={(e) => setIsEnabled((e.currentTarget as HTMLInputElement).checked)}
                 />
-                <span>启用该规则</span>
+                <span>启用该规则（停用期间默认不追补，重新启用后自当日起恢复）</span>
               </label>
+
+              {editingRule && (
+                <div class="alert alert-warning">
+                  <div class="row-between">
+                    <span>保存修改默认仅对未来生效，不会静默补记历史账目。</span>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      disabled={busy || previewLoading}
+                      onClick={() => void handlePreviewEdit()}
+                    >
+                      {previewLoading ? "预览中…" : "预览修改影响 / 历史补记"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {editingRule && editPreview && editPreviewSignature === currentEditDraftSignature && (
+                <div class="panel">
+                  <div class="panel-header">
+                    <h3 class="panel-title">修改影响预览</h3>
+                    <span class="hint-text">{`当前账务日：${editPreview.today}`}</span>
+                  </div>
+                  <div class="tx-meta">
+                    <span>
+                      {`金额：${formatYuan(editPreview.old_amount_cents)} → ${formatYuan(editPreview.new_amount_cents)}`}
+                    </span>
+                    <span>
+                      {`频率：${formatCadenceLabel(editPreview.old_cadence)} → ${formatCadenceLabel(editPreview.new_cadence)}`}
+                    </span>
+                    <span>
+                      {`模式：${editPreview.old_execution_mode === "automatic" ? "自动入账" : "提醒确认"} → ${editPreview.new_execution_mode === "automatic" ? "自动入账" : "提醒确认"}`}
+                    </span>
+                    {editPreview.default_effective_from && (
+                      <span>{`默认生效日：${editPreview.default_effective_from}`}</span>
+                    )}
+                    {editPreview.next_due_date_future_only && (
+                      <span>{`下次到期：${editPreview.next_due_date_future_only}`}</span>
+                    )}
+                  </div>
+                  {(() => {
+                    const notice = getRecurringEditPreviewNotice(editPreview);
+                    return (
+                      <>
+                        {editPreview.backfill_candidate_count === 0 ? (
+                          <div class="hint-text">{notice.emptyMessage}</div>
+                        ) : (
+                          <>
+                            <div class="tx-meta">
+                              <span>
+                                {`可选历史补记：${editPreview.backfill_first_date} 至 ${editPreview.backfill_last_date}，共 ${editPreview.backfill_candidate_count} 笔，合计 ${formatYuan(editPreview.backfill_total_amount_cents)}`}
+                              </span>
+                            </div>
+                            <div class="hint-text">
+                              {`补记日期样本：${editPreview.backfill_sample_dates.join("、")}`}
+                              {editPreview.backfill_candidate_count >
+                              editPreview.backfill_sample_dates.length
+                                ? " …"
+                                : ""}
+                            </div>
+                            <label class="checkbox-row">
+                              <input
+                                type="checkbox"
+                                checked={confirmBackfill}
+                                onChange={(e) =>
+                                  setConfirmBackfill((e.currentTarget as HTMLInputElement).checked)
+                                }
+                              />
+                              <span>
+                                {`我已核对以上补记日期与合计金额，保存时一并补记这 ${editPreview.backfill_candidate_count} 笔`}
+                              </span>
+                            </label>
+                          </>
+                        )}
+                        {notice.truncatedMessage && (
+                          <div class="hint-text">{notice.truncatedMessage}</div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
 
               {localError && <div class="alert alert-danger">{localError}</div>}
               <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" disabled={busy} onClick={closeForm}>
+                <button
+                  type="button"
+                  class="btn btn-secondary"
+                  disabled={busy || previewLoading}
+                  onClick={closeForm}
+                >
                   取消
                 </button>
-                <button type="submit" class="btn btn-primary" disabled={busy}>
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  disabled={busy || previewLoading}
+                >
                   {busy ? "保存中…" : editingRule ? "保存修改" : "创建规则"}
                 </button>
               </div>
@@ -758,6 +1182,7 @@ export function RecurringPage({
           errorMessage={localError}
           onCancel={() => {
             if (busy) return;
+            retryCacheRef.current.clear();
             setPendingConfirm(null);
             setModalState(false);
             setLocalError(null);

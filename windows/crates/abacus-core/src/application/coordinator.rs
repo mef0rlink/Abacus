@@ -1,7 +1,9 @@
 use std::sync::{Mutex, MutexGuard};
 
-use crate::application::store_port::{CommitResult, LedgerStore};
-use crate::domain::change_plan::{ChangePlan, LedgerSnapshot, PlanWarning};
+use crate::application::store_port::{CommitResult, ExecuteOrPrepareResult, LedgerStore};
+use crate::domain::change_plan::{
+    ChangePlan, LedgerSnapshot, PlanWarning, RecurringOccurrencePlanAction,
+};
 use crate::domain::date::LedgerDate;
 use crate::domain::impact::{
     fingerprint_create_budget, fingerprint_create_category, fingerprint_delete_category,
@@ -172,6 +174,14 @@ pub struct PreparedPlan {
 }
 
 impl PreparedPlan {
+    pub const fn new(command_kind: &'static str, recorded_at: i64, plan: ChangePlan) -> Self {
+        Self {
+            command_kind,
+            recorded_at,
+            plan,
+        }
+    }
+
     pub const fn command_kind(&self) -> &'static str {
         self.command_kind
     }
@@ -194,6 +204,14 @@ impl PreparedPlan {
 
     pub fn warnings(&self) -> &[PlanWarning] {
         &self.plan.warnings
+    }
+
+    pub fn with_recurring_occurrence_action(
+        mut self,
+        action: RecurringOccurrencePlanAction,
+    ) -> Self {
+        self.plan.recurring_occurrence_action = Some(action);
+        self
     }
 }
 
@@ -244,6 +262,12 @@ impl<S: LedgerStore> LedgerCoordinator<S> {
     pub fn is_unlocked(&self) -> Result<bool, CoreError> {
         let guard = self.acquire()?;
         Ok(guard.is_some())
+    }
+
+    pub fn into_inner(self) -> Result<Option<S>, CoreError> {
+        self.inner
+            .into_inner()
+            .map_err(|_| CoreError::Storage("ledger coordinator lock poisoned".to_owned()))
     }
 
     pub fn snapshot(&self) -> Result<LedgerSnapshot, CoreError> {
@@ -336,24 +360,30 @@ impl<S: LedgerStore> LedgerCoordinator<S> {
         let mut guard = self.acquire()?;
         let store = Self::require_store(&mut guard)?;
         let trimmed_key = validate_idempotency_key(idempotency_key)?;
-        let fingerprint = command.command_fingerprint();
-        if let Some(replay) = store.check_idempotency(trimmed_key, &fingerprint)? {
-            return Ok(replay);
-        }
-        let snapshot = store.load_snapshot()?;
-        let plan = command.plan_on(&snapshot)?;
-        if (plan.requires_confirmation || !plan.warnings.is_empty()) && !confirmed {
-            return Err(CoreError::validation(
-                codes::CONFIRMATION_REQUIRED,
-                "plan requires explicit user confirmation before commit",
-            ));
-        }
-        store.commit_plan(
-            &plan,
-            command.command_kind(),
-            trimmed_key,
-            command.recorded_at(),
-        )
+        store.execute_command(command, trimmed_key, confirmed)
+    }
+
+    /// Single-snapshot interactive save path (H5): commits directly when no confirmation is needed,
+    /// otherwise returns `NeedsConfirmation` with a `PreparedPlan` and zero writes.
+    pub fn execute_or_prepare(
+        &self,
+        command: &LedgerCommand,
+        idempotency_key: &str,
+    ) -> Result<ExecuteOrPrepareResult, CoreError> {
+        self.execute_or_prepare_at_revision(command, idempotency_key, None)
+    }
+
+    /// Single-snapshot interactive save path with optional optimistic revision pinning (H5 + W04).
+    pub fn execute_or_prepare_at_revision(
+        &self,
+        command: &LedgerCommand,
+        idempotency_key: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<ExecuteOrPrepareResult, CoreError> {
+        let mut guard = self.acquire()?;
+        let store = Self::require_store(&mut guard)?;
+        let trimmed_key = validate_idempotency_key(idempotency_key)?;
+        store.execute_or_prepare_at_revision(command, trimmed_key, expected_revision)
     }
 }
 

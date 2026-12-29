@@ -1,6 +1,9 @@
+import type { ExactCents } from "../ipc/types";
+import { maxCents, toBigIntCents } from "../utils/format";
+
 interface BudgetProgressBarProps {
-  totalFundedCents: number;
-  spentCents: number;
+  totalFundedCents: ExactCents;
+  spentCents: ExactCents;
   isOverdraft: boolean;
   label: string;
 }
@@ -13,16 +16,16 @@ const TRACK_HEIGHT = 8;
  * Denominator is `totalFundedCents` (original budget + allocated income + net transfers).
  */
 export function computeProgressFillWidth(
-  totalFundedCents: number,
-  spentCents: number,
+  totalFundedCents: ExactCents,
+  spentCents: ExactCents,
   isOverdraft: boolean,
 ): number {
-  const safeSpent = spentCents > 0 ? Math.trunc(spentCents) : 0;
-  const safeTotal = totalFundedCents > 0 ? Math.trunc(totalFundedCents) : 0;
-  if (safeTotal === 0) {
-    return isOverdraft || safeSpent > 0 ? TRACK_WIDTH : 0;
+  const safeSpent = maxCents(spentCents, 0n);
+  const safeTotal = maxCents(totalFundedCents, 0n);
+  if (safeTotal === 0n) {
+    return isOverdraft || safeSpent > 0n ? TRACK_WIDTH : 0;
   }
-  const scaled = (BigInt(safeSpent) * BigInt(TRACK_WIDTH)) / BigInt(safeTotal);
+  const scaled = (safeSpent * BigInt(TRACK_WIDTH)) / safeTotal;
   if (scaled >= BigInt(TRACK_WIDTH)) {
     return TRACK_WIDTH;
   }
@@ -35,8 +38,10 @@ export function BudgetProgressBar({
   isOverdraft,
   label,
 }: BudgetProgressBarProps) {
-  const safeTotal = totalFundedCents > 0 ? Math.trunc(totalFundedCents) : 1;
-  const safeSpent = spentCents > 0 ? Math.trunc(spentCents) : 0;
+  const totalBig = toBigIntCents(totalFundedCents);
+  const spentBig = toBigIntCents(spentCents);
+  const safeTotal = totalBig > 0n ? totalBig : 1n;
+  const safeSpent = spentBig > 0n ? spentBig : 0n;
   const fillWidth = computeProgressFillWidth(totalFundedCents, spentCents, isOverdraft);
 
   return (
@@ -47,8 +52,16 @@ export function BudgetProgressBar({
       role="progressbar"
       aria-label={`${label} 预算使用进度`}
       aria-valuemin={0}
-      aria-valuemax={safeTotal}
-      aria-valuenow={Math.min(safeSpent, safeTotal)}
+      aria-valuemax={Number(safeTotal > BigInt(Number.MAX_SAFE_INTEGER) ? 100n : safeTotal)}
+      aria-valuenow={Number(
+        safeTotal > BigInt(Number.MAX_SAFE_INTEGER)
+          ? safeSpent >= safeTotal
+            ? 100n
+            : (safeSpent * 100n) / safeTotal
+          : safeSpent < safeTotal
+            ? safeSpent
+            : safeTotal,
+      )}
     >
       <rect x="0" y="0" width={TRACK_WIDTH} height={TRACK_HEIGHT} rx="4" class="progress-track" />
       {fillWidth > 0 && (

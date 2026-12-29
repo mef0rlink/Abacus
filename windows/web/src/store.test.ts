@@ -330,4 +330,102 @@ describe("AbacusStore state machine", () => {
     expect(s2.getState().phase).toBe("recovery_needed");
     expect(s2.getState().errorMessage).toContain("主数据库文件缺失");
   });
+
+  it("F08: passes bounded limit/offset/keyword for management views, clamps offset, and resets on lock", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    setIpcBridgeForTest(async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "bootstrap") return sampleBootstrap as never;
+      if (cmd === "get_overview") return sampleOverview as never;
+      if (cmd === "lock_session") return undefined as never;
+      if (cmd === "get_budgets_view") {
+        return {
+          revision: 3,
+          today: "2026-09-22",
+          savings_pool_id: "pool-savings",
+          unallocated_pool_id: "pool-unallocated",
+          total_count: 50,
+          limit: 50,
+          offset: 0,
+          has_more: false,
+          budgets: [],
+        } as never;
+      }
+      if (cmd === "get_categories_view") {
+        return {
+          revision: 3,
+          total_count: 50,
+          limit: 50,
+          offset: 0,
+          has_more: false,
+          categories: [],
+        } as never;
+      }
+      if (cmd === "get_funds_view") {
+        return {
+          ...sampleFunds,
+          singleton_pools: [],
+          pools_total_count: 52,
+          pools_limit: 50,
+          pools_offset: 0,
+          pools_has_more: true,
+        } as never;
+      }
+      if (cmd === "get_recurring_view") {
+        return {
+          revision: 3,
+          today: "2026-09-22",
+          rules: [],
+          rules_total_count: 50,
+          enabled_rules_count: 40,
+          rules_limit: 50,
+          rules_offset: 0,
+          rules_has_more: false,
+          pending_occurrences: [],
+          pending_total_count: 0,
+          pending_limit: 30,
+          pending_offset: 0,
+          pending_has_more: false,
+          recent_occurrences: [],
+          categories: [],
+          budgets: [],
+        } as never;
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    const store = new AbacusStore();
+    await store.bootstrap();
+
+    await store.navigate("budgets");
+    await store.setBudgetsQuery("B01", 50);
+    expect(store.getState().budgetsOffset).toBe(0);
+    expect(
+      calls.some(
+        (c) =>
+          c.cmd === "get_budgets_view" &&
+          c.args?.keyword === "B01" &&
+          c.args?.limit === 50 &&
+          c.args?.offset === 50,
+      ),
+    ).toBe(true);
+
+    await store.navigate("categories");
+    await store.setCategoriesQuery("餐", 50);
+    expect(store.getState().categoriesOffset).toBe(0);
+
+    await store.navigate("funds");
+    await store.setFundsPoolsQuery("0499", 50);
+    expect(store.getState().fundsPoolsOffset).toBe(0);
+
+    await store.navigate("recurring");
+    await store.setRecurringRulesQuery("房租", 50);
+    expect(store.getState().recurringRulesOffset).toBe(0);
+
+    await store.lock();
+    expect(store.getState().budgetsKeyword).toBe("");
+    expect(store.getState().categoriesKeyword).toBe("");
+    expect(store.getState().fundsPoolsKeyword).toBe("");
+    expect(store.getState().recurringRulesKeyword).toBe("");
+  });
 });

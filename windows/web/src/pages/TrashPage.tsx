@@ -1,3 +1,4 @@
+import { ListPaginationBar } from "../components/ListPaginationBar";
 import type { TrashGroupItemDto, TrashView } from "../ipc/types";
 import { formatDateTimeSec, formatKindLabel, formatYuan } from "../utils/format";
 
@@ -6,6 +7,7 @@ interface TrashPageProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  onPageChange: (offset: number) => void;
   onRestore: (group: TrashGroupItemDto) => void;
   onPurge: (group: TrashGroupItemDto) => void;
 }
@@ -15,9 +17,14 @@ export function TrashPage({
   loading,
   error,
   onRetry,
+  onPageChange,
   onRestore,
   onPurge,
 }: TrashPageProps) {
+  const totalCount = data?.total_count ?? data?.groups.length ?? 0;
+  const limit = data?.limit ?? Math.max(1, data?.groups.length ?? 30);
+  const offset = data?.offset ?? 0;
+  const hasMore = data?.has_more ?? false;
   return (
     <section class="page-enter">
       <div class="page-header">
@@ -104,6 +111,17 @@ export function TrashPage({
               </div>
             );
           })}
+          <ListPaginationBar
+            totalCount={totalCount}
+            itemCount={data.groups.length}
+            limit={limit}
+            offset={offset}
+            hasMore={hasMore}
+            unit="组"
+            disabled={loading}
+            className="panel pagination-bar"
+            onPageChange={onPageChange}
+          />
         </div>
       )}
     </section>

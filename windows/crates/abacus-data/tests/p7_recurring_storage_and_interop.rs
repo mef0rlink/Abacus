@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use abacus_core::domain::{
@@ -47,6 +48,10 @@ fn recurring_crud_idempotency_and_indexed_date_check() {
             category_id: None,
             budget_ids: vec![],
             note: "月付房租".to_owned(),
+            paused_intervals: vec![],
+            schedule_effective_from: None,
+            history_segments: vec![],
+            pending_snapshots: BTreeMap::new(),
         },
         is_enabled: true,
         created_at: now,
@@ -77,7 +82,7 @@ fn recurring_crud_idempotency_and_indexed_date_check() {
         .unwrap());
 
     let view = store
-        .query_recurring_view(LedgerDate::parse("2026-09-22").unwrap())
+        .query_recurring_view(LedgerDate::parse("2026-09-22").unwrap(), 30, 0)
         .unwrap();
     assert_eq!(view.rules.len(), 1);
     assert_eq!(view.pending_occurrences.len(), 1);
@@ -111,6 +116,10 @@ fn recurring_rules_and_occurrences_roundtrip_through_grdb_interop() {
             category_id: None,
             budget_ids: vec![],
             note: "月度订阅".to_owned(),
+            paused_intervals: vec![],
+            schedule_effective_from: None,
+            history_segments: vec![],
+            pending_snapshots: BTreeMap::new(),
         },
         is_enabled: true,
         created_at: now,
@@ -151,7 +160,7 @@ fn recurring_rules_and_occurrences_roundtrip_through_grdb_interop() {
     let restored_db = SqlCipherDatabase::open(&restored_path, &restored_dek).unwrap();
     let restored_store = SqlCipherLedgerStore::from_database(restored_db).unwrap();
     let view = restored_store
-        .query_recurring_view(LedgerDate::parse("2026-09-22").unwrap())
+        .query_recurring_view(LedgerDate::parse("2026-09-22").unwrap(), 30, 0)
         .unwrap();
     assert_eq!(view.rules.len(), 1);
     assert_eq!(view.rules[0].name, "云盘订阅");

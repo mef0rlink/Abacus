@@ -60,6 +60,8 @@ pub struct UpdateBudgetInput {
     pub name: String,
     pub amount: Money,
     pub range: DateRange,
+    pub unlink_out_of_range_expense_ids: Vec<TransactionId>,
+    pub confirm_keep_out_of_range_expenses: bool,
     pub recorded_at: i64,
 }
 
@@ -350,6 +352,85 @@ impl ImpactPlanner {
         let fingerprint = fingerprint_update_budget(input);
         let mut plan = ChangePlan::empty(&input.operation_id, snapshot.revision, fingerprint);
 
+        // R27 (Plan A): Validate explicit unlink / keep choices for out-of-range linked expenses
+        // when changing a budget's date range.
+        let mut unlink_ids: Vec<String> =
+            Vec::with_capacity(input.unlink_out_of_range_expense_ids.len());
+        let mut unlink_set: HashSet<&str> =
+            HashSet::with_capacity(input.unlink_out_of_range_expense_ids.len());
+        for eid in &input.unlink_out_of_range_expense_ids {
+            if !unlink_set.insert(eid.as_str()) {
+                return Err(CoreError::validation(
+                    codes::DUPLICATE_BUDGET_LINK,
+                    format!("duplicate unlink expense id '{eid}'"),
+                ));
+            }
+            let linked = snapshot
+                .expense_budget_links
+                .iter()
+                .any(|l| l.expense_id == *eid && l.budget_id == current.id);
+            if !linked {
+                return Err(CoreError::validation(
+                    codes::TRANSACTION_NOT_FOUND,
+                    format!("expense '{eid}' is not linked to budget '{}'", current.id),
+                ));
+            }
+            let exp_tx = snapshot
+                .transactions
+                .iter()
+                .find(|t| {
+                    t.id == *eid && t.deleted_at.is_none() && t.kind == TransactionKind::Expense
+                })
+                .ok_or_else(|| {
+                    CoreError::validation(
+                        codes::TRANSACTION_NOT_FOUND,
+                        format!("active expense '{eid}' not found"),
+                    )
+                })?;
+            if input.range.contains(exp_tx.accounting_date) {
+                return Err(CoreError::validation(
+                    codes::INVALID_DATE_RANGE,
+                    format!(
+                        "expense '{eid}' ({}) is inside the new budget range {}~{}",
+                        exp_tx.accounting_date,
+                        input.range.start(),
+                        input.range.end_inclusive()
+                    ),
+                ));
+            }
+            unlink_ids.push(eid.clone());
+        }
+        unlink_ids.sort();
+
+        if input.range != current.range && !input.confirm_keep_out_of_range_expenses {
+            let remaining_out_of_range_count = snapshot
+                .expense_budget_links
+                .iter()
+                .filter(|l| {
+                    l.budget_id == current.id && !unlink_set.contains(l.expense_id.as_str())
+                })
+                .filter(|l| {
+                    snapshot.transactions.iter().any(|t| {
+                        t.id == l.expense_id
+                            && t.deleted_at.is_none()
+                            && t.kind == TransactionKind::Expense
+                            && !input.range.contains(t.accounting_date)
+                    })
+                })
+                .count();
+            if remaining_out_of_range_count > 0 {
+                return Err(CoreError::validation(
+                    codes::BUDGET_OUT_OF_RANGE_EXPENSES,
+                    format!(
+                        "budget '{}' has {remaining_out_of_range_count} linked expense(s) outside {}~{}; confirm keeping or unlink them",
+                        current.name,
+                        input.range.start(),
+                        input.range.end_inclusive()
+                    ),
+                ));
+            }
+        }
+
         let updated = Budget {
             id: current.id.clone(),
             pool_id: current.pool_id.clone(),
@@ -377,9 +458,76 @@ impl ImpactPlanner {
             changed_at: input.recorded_at,
         });
 
-        let delta = input.amount.checked_sub(current.amount)?;
         let mut next_lot_order = snapshot.next_lot_order();
         let mut seq: usize = 1;
+
+        for eid in &unlink_ids {
+            let exp_tx = snapshot
+                .transactions
+                .iter()
+                .find(|t| {
+                    t.id == *eid && t.deleted_at.is_none() && t.kind == TransactionKind::Expense
+                })
+                .ok_or_else(|| {
+                    CoreError::validation(
+                        codes::TRANSACTION_NOT_FOUND,
+                        format!("active expense '{eid}' not found"),
+                    )
+                })?;
+            let active_refunds: Vec<&Transaction> = snapshot
+                .transactions
+                .iter()
+                .filter(|r| {
+                    r.deleted_at.is_none()
+                        && r.kind == TransactionKind::Refund
+                        && r.original_expense_id.as_deref() == Some(exp_tx.id.as_str())
+                })
+                .collect();
+            let mut total_refunded = Money::ZERO;
+            plan.expense_budget_links_to_delete
+                .push((exp_tx.id.clone(), current.id.clone()));
+            plan.postings_to_add.push(Posting {
+                id: format!("{}:post:{seq}:unlink", input.operation_id),
+                operation_id: input.operation_id.clone(),
+                pool_id: current.pool_id.clone(),
+                delta: exp_tx.amount,
+                transaction_id: Some(exp_tx.id.clone()),
+                created_at: input.recorded_at,
+            });
+            for (r_idx, rf) in (1usize..).zip(&active_refunds) {
+                total_refunded = total_refunded.checked_add(rf.amount)?;
+                plan.postings_to_add.push(Posting {
+                    id: format!("{}:post:{seq}:unlinkrf:{r_idx}", input.operation_id),
+                    operation_id: input.operation_id.clone(),
+                    pool_id: current.pool_id.clone(),
+                    delta: rf.amount.checked_neg()?,
+                    transaction_id: Some(rf.id.clone()),
+                    created_at: input.recorded_at,
+                });
+            }
+            let net_credit = exp_tx.amount.checked_sub(total_refunded)?;
+            if net_credit.is_positive() {
+                let op_ids = crate::domain::lifecycle::collect_expense_debit_ops(
+                    snapshot,
+                    &exp_tx.id,
+                    &current.pool_id,
+                );
+                refund_pool_exact_release(
+                    snapshot,
+                    &mut plan,
+                    &current.pool_id,
+                    &op_ids,
+                    net_credit,
+                    &input.operation_id,
+                    input.recorded_at,
+                    &mut next_lot_order,
+                    &mut seq,
+                )?;
+            }
+            seq += 1;
+        }
+
+        let delta = input.amount.checked_sub(current.amount)?;
 
         if delta.is_positive() {
             plan.postings_to_add.push(Posting {
@@ -400,21 +548,9 @@ impl ImpactPlanner {
                 &mut next_lot_order,
                 &mut seq,
             )?;
-            if has_current_settlement {
-                seq += 1;
-                crate::domain::lifecycle::reconcile_archived_budget_positive_delta(
-                    snapshot,
-                    &mut plan,
-                    current,
-                    &input.operation_id,
-                    input.recorded_at,
-                    &mut next_lot_order,
-                    &mut seq,
-                )?;
-            }
         } else if delta.is_negative() {
             let reduction = delta.checked_neg()?;
-            let balance_before = compute_pool_balance(&current.pool_id, &snapshot.postings)?;
+            let balance_before = effective_pool_balance(snapshot, &plan, &current.pool_id)?;
             let balance_after = balance_before.checked_sub(reduction)?;
             if has_current_settlement {
                 let carried_s =
@@ -460,6 +596,21 @@ impl ImpactPlanner {
                         overdraft_amount: balance_after.checked_neg()?,
                     }));
             }
+        }
+
+        if has_current_settlement
+            && effective_pool_balance(snapshot, &plan, &current.pool_id)?.is_positive()
+        {
+            seq += 1;
+            crate::domain::lifecycle::reconcile_archived_budget_positive_delta(
+                snapshot,
+                &mut plan,
+                current,
+                &input.operation_id,
+                input.recorded_at,
+                &mut next_lot_order,
+                &mut seq,
+            )?;
         }
 
         Ok(plan)
@@ -1554,6 +1705,24 @@ pub(crate) fn fingerprint_update_budget(input: &UpdateBudgetInput) -> String {
     fp_push(&mut buf, &input.amount.cents().to_string());
     fp_push(&mut buf, &input.range.start().to_iso_string());
     fp_push(&mut buf, &input.range.end_inclusive().to_iso_string());
+    fp_push(
+        &mut buf,
+        if input.confirm_keep_out_of_range_expenses {
+            "keep:1"
+        } else {
+            "keep:0"
+        },
+    );
+    let mut sorted_unlink: Vec<&str> = input
+        .unlink_out_of_range_expense_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    sorted_unlink.sort_unstable();
+    fp_push(&mut buf, &sorted_unlink.len().to_string());
+    for id in sorted_unlink {
+        fp_push(&mut buf, id);
+    }
     buf
 }
 

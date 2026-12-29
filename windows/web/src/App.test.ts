@@ -99,7 +99,7 @@ describe("APP_META", () => {
     const selections = {
       "pool-b": { "lot-1": "15.00", "lot-2": "5.00" },
     };
-    expect(sumLotSelectionCents(selections["pool-b"])).toBe(2000);
+    expect(sumLotSelectionCents(selections["pool-b"])).toBe(2000n);
     expect(isRecoverySelectionSatisfied(preview, selections["pool-b"])).toBe(true);
     expect(
       isRecoverySelectionSatisfied(

@@ -16,7 +16,7 @@ pub use budget::{
     budgets_overlap, derive_budget_status, find_overlapping_budgets, Budget, BudgetChange,
     BudgetOverdraftWarning, BudgetStatus,
 };
-pub use change_plan::{ChangePlan, LedgerSnapshot, PlanWarning};
+pub use change_plan::{ChangePlan, LedgerSnapshot, PlanWarning, RecurringOccurrencePlanAction};
 pub use date::{
     days_in_month, is_leap_year, DateRange, LedgerDate, TransactionTimestamps,
     SHANGHAI_OFFSET_SECONDS,
@@ -34,9 +34,10 @@ pub use impact::{
 };
 pub use invariants::{InvariantViolation, LedgerInvariants};
 pub use lifecycle::{
-    ArchiveBudgetInput, AttachExpensesToBudgetInput, ExtendBudgetInput, ImpactPreview,
-    PurgeTrashGroupInput, RestoreTrashGroupInput, RetroactiveExpenseInput, SoftDeleteBudgetInput,
-    SoftDeleteTransactionInput, UpdateTransactionInput, UpdateTransactionPayload,
+    ArchiveBudgetInput, AttachExpensesToBudgetInput, BudgetDeletePreview, ExtendBudgetInput,
+    ImpactPreview, PurgeTrashGroupInput, PurgeTrashGroupPreview, RestoreTrashGroupInput,
+    RetroactiveExpenseInput, SoftDeleteBudgetInput, SoftDeleteTransactionInput,
+    UpdateTransactionInput, UpdateTransactionPayload,
 };
 pub use money::Money;
 pub use provenance::{
@@ -45,10 +46,15 @@ pub use provenance::{
     ReplacementSelection, SameOriginRecoveryLeg,
 };
 pub use recurring::{
-    due_dates_in_range, monthly_due_date, next_due_date_on_or_after, validate_recurring_rule,
-    RecurringCadence, RecurringExecutionMode, RecurringOccurrence, RecurringOccurrenceStatus,
-    RecurringRule, RecurringRuleTemplate, MAX_RECURRING_CATCHUP_DAYS, MAX_RECURRING_NOTE_CHARS,
-    MAX_RECURRING_OCCURRENCES_PER_RUN,
+    catchup_due_dates_before_lookback, compute_lookback_truncation, compute_next_due_date,
+    due_dates_in_explicit_range, due_dates_in_range, evaluate_recurring_rule_transition,
+    monthly_due_date, next_due_date_on_or_after, recurring_rule_create_fingerprint_preimage,
+    recurring_rule_state_fingerprint, validate_recurring_rule, RecurringCadence,
+    RecurringDatedOccurrence, RecurringExecutionMode, RecurringHistorySegment,
+    RecurringLookbackTruncation, RecurringOccurrence, RecurringOccurrenceStatus,
+    RecurringPauseInterval, RecurringRule, RecurringRuleDraft, RecurringRuleTemplate,
+    RecurringTemplateSnapshot, RecurringTransitionPlan, MAX_RECURRING_CATCHUP_DAYS,
+    MAX_RECURRING_NOTE_CHARS, MAX_RECURRING_OCCURRENCES_PER_RUN,
 };
 pub use settlement::{
     compute_settlement_delta, BudgetSettlement, SettlementDelta, SettlementDirection,

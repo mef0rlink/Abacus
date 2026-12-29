@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { PreparedMutationDto } from "./ipc/types";
+import { createFrozenTransactionEditSession } from "./App";
+import type { PreparedMutationDto, TransactionItemDto } from "./ipc/types";
+import { hasBudgetPreviewRevisionConflict } from "./pages/BudgetsPage";
 import { dispatchTopEscape, escapeLayerCount, pushEscapeLayer } from "./utils/escStack";
 import { RetryIntentCache, submitWithRetry } from "./utils/retryIntent";
 
@@ -111,5 +113,18 @@ describe("W03 RetryIntentCache idempotent retry", () => {
     ).rejects.toEqual(staleErr);
 
     expect(prepare).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("F11 + X3 frozen edit base revision contracts", () => {
+  it("detects budget preview revision conflicts and freezes transaction edit session", () => {
+    expect(hasBudgetPreviewRevisionConflict(null, 5)).toBe(false);
+    expect(hasBudgetPreviewRevisionConflict(2, 2)).toBe(false);
+    expect(hasBudgetPreviewRevisionConflict(2, 3)).toBe(true);
+
+    const fakeTx = { id: "tx-1" } as TransactionItemDto;
+    const session = createFrozenTransactionEditSession(fakeTx, 42);
+    expect(session.tx).toBe(fakeTx);
+    expect(session.baseRevision).toBe(42);
   });
 });

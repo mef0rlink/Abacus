@@ -1,15 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
 use abacus_core::application::view_state::{
-    BudgetChangeDto, BudgetChangesPageView, BudgetDetailDto, BudgetSummaryDto, BudgetsView,
-    CategoriesView, CategoryBreakdownItemDto, CategoryItemDto, DailyExpensePointDto,
-    FundLotViewDto, FundsView, IncomeAllocationViewDto, LedgerFilter, LedgerListView,
-    LinkedBudgetTagDto, MissedExpenseOptionDto, MissedExpensesView, MonthlySavingsPointDto,
-    MutationImpactPreviewDto, OverdraftWarningDto, OverviewView, PeriodTotalsDto, PoolSummaryDto,
-    ProvenanceTraceNodeDto, QuickEntryMetaView, ReceivingShortfallDto, RecoveryPreviewDto,
-    RefundableExpenseOptionDto, ReplacementCandidateDto, SameOriginLegDto, StatisticsGranularity,
-    StatisticsTrendBucket, StatisticsView, ThemeMode, TransactionItemDto, TransferHistoryItemDto,
-    TrashGroupItemDto, TrashMemberSummaryDto, TrashView, TrendPointDto,
+    BudgetChangeDto, BudgetChangesPageView, BudgetDeletePreviewDto, BudgetDetailDto,
+    BudgetOptionsPageView, BudgetOutOfRangeExpenseDto, BudgetSummaryDto, BudgetsView,
+    CategoriesView, CategoryBreakdownItemDto, CategoryItemDto, CategoryOptionsPageView,
+    DailyExpensePointDto, FundLotViewDto, FundsView, IncomeAllocationViewDto,
+    InvalidLinkedBudgetDto, LedgerFilter, LedgerListView, LinkedBudgetTagDto,
+    MissedExpenseOptionDto, MissedExpensesView, MonthlySavingsPointDto, MutationImpactPreviewDto,
+    OverdraftWarningDto, OverviewView, PeriodTotalsDto, PoolOptionsPageView, PoolSummaryDto,
+    ProvenanceTraceNodeDto, PurgeTrashGroupPreviewDto, QuickEntryMetaView, ReceivingShortfallDto,
+    RecoveryPreviewDto, RefundableExpenseOptionDto, ReplacementCandidateDto, SameOriginLegDto,
+    StatisticsGranularity, StatisticsTrendBucket, StatisticsView, ThemeMode, TransactionItemDto,
+    TransferHistoryItemDto, TrashGroupItemDto, TrashMemberSummaryDto, TrashView, TrendPointDto,
+    UpdateBudgetPreviewDto,
 };
 use abacus_core::domain::{
     derive_budget_status, BudgetStatus, DateRange, ImpactPlanner, ImpactPreview, LedgerDate, Money,
@@ -28,7 +31,12 @@ pub const UNCATEGORIZED_FILTER_KEY: &str = "__uncategorized__";
 /// Return value of `query_maintenance_candidates`: `(expired_unsettled_budgets, expired_trash_group_ids)`.
 pub type MaintenanceCandidates = (Vec<(String, u32)>, Vec<String>);
 const OVERVIEW_RECENT_LIMIT: u32 = 8;
+pub const OVERVIEW_ACTIVE_BUDGETS_LIMIT: u32 = 20;
 const REFUNDABLE_OPTION_LIMIT: u32 = 50;
+pub const OPTION_PAGE_DEFAULT_LIMIT: u32 = 50;
+pub const TRASH_PAGE_DEFAULT_LIMIT: u32 = 50;
+pub const MAX_SELECTED_OPTION_IDS: usize = 2_000;
+pub(crate) const SQL_IN_CHUNK_SIZE: usize = 200;
 const ACTIVE_LOTS_LIMIT: u32 = 200;
 const RECENT_TRANSFERS_LIMIT: u32 = 50;
 const MIN_PAGE_LIMIT: u32 = 1;
@@ -55,18 +63,64 @@ impl SqlCipherLedgerStore {
             let (savings_pool_id, unallocated_pool_id) = query_singleton_pool_ids(conn)?;
             let month_range = today.month_range()?;
             let month_totals = query_period_totals(conn, Some(month_range))?;
-            let pool_balances = query_pool_balances(conn)?;
-            let savings_balance_cents = *pool_balances.get(&savings_pool_id).unwrap_or(&0);
-            let unallocated_balance_cents = *pool_balances.get(&unallocated_pool_id).unwrap_or(&0);
+            let singleton_balances = batch_query_pool_balances(
+                conn,
+                &[savings_pool_id.clone(), unallocated_pool_id.clone()],
+            )?;
+            let savings_balance_cents = *singleton_balances.get(&savings_pool_id).unwrap_or(&0);
+            let unallocated_balance_cents =
+                *singleton_balances.get(&unallocated_pool_id).unwrap_or(&0);
             let last_7_days = query_last_7_days(conn, today)?;
 
-            let mut active_budgets: Vec<BudgetSummaryDto> =
-                query_budget_summaries(conn, today, &pool_balances)?
-                    .into_iter()
-                    .filter(|b| b.status == BudgetStatus::Active)
-                    .collect();
-            active_budgets
-                .sort_by(|a, b| a.end_date.cmp(&b.end_date).then_with(|| a.id.cmp(&b.id)));
+            let today_iso = today.to_iso_string();
+            let active_total_i64: i64 = {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT COUNT(*) FROM budgets b \
+                         WHERE b.status != 'deleted' AND b.status != 'archived' \
+                           AND b.start_date <= ?1 AND b.end_date >= ?1",
+                    )
+                    .map_err(db_err)?;
+                stmt.query_row(params![today_iso], |r| r.get(0))
+                    .map_err(db_err)?
+            };
+            let active_budgets_total_count = u64::try_from(active_total_i64).unwrap_or(0);
+
+            let raw_active: Vec<RawBudgetSummaryRow> = {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT b.id, b.pool_id, b.name, b.amount_cents, b.start_date, b.end_date, \
+                                b.status, b.lifecycle_generation, COALESCE(s.carried_amount_cents, 0) \
+                         FROM budgets b \
+                         LEFT JOIN budget_settlements s \
+                           ON s.budget_id = b.id AND s.lifecycle_generation = b.lifecycle_generation \
+                         WHERE b.status != 'deleted' AND b.status != 'archived' \
+                           AND b.start_date <= ?1 AND b.end_date >= ?1 \
+                         ORDER BY b.end_date ASC, b.id ASC \
+                         LIMIT ?2",
+                    )
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map(
+                        params![today_iso, i64::from(OVERVIEW_ACTIVE_BUDGETS_LIMIT)],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, String>(4)?,
+                                row.get::<_, String>(5)?,
+                                row.get::<_, String>(6)?,
+                                row.get::<_, i64>(7)?,
+                                row.get::<_, i64>(8)?,
+                            ))
+                        },
+                    )
+                    .map_err(db_err)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+            };
+            let active_budgets = build_budget_summary_dtos(conn, today, raw_active)?;
 
             let filter = LedgerFilter::default();
             let recent_transactions =
@@ -83,6 +137,7 @@ impl SqlCipherLedgerStore {
                 unallocated_balance_cents,
                 last_7_days,
                 active_budgets,
+                active_budgets_total_count,
                 recent_transactions,
                 is_empty: !has_any_data,
             })
@@ -163,33 +218,44 @@ impl SqlCipherLedgerStore {
     }
 
     pub fn query_budgets_view(&self, today: LedgerDate) -> Result<BudgetsView, CoreError> {
+        self.query_budgets_view_paged(today, None, OPTION_PAGE_DEFAULT_LIMIT, 0)
+    }
+
+    pub fn query_budgets_view_paged(
+        &self,
+        today: LedgerDate,
+        keyword: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<BudgetsView, CoreError> {
         self.with_read_tx(|conn| {
             let revision = read_revision(conn)?;
             let (savings_pool_id, unallocated_pool_id) = query_singleton_pool_ids(conn)?;
-            let pool_balances = query_pool_balances(conn)?;
-            let summaries = query_budget_summaries(conn, today, &pool_balances)?;
-            let change_counts = query_budget_change_counts(conn)?;
+            let (total_count, clamped_limit, effective_offset, has_more, summaries, _) =
+                query_budget_options_in_tx(conn, today, keyword, true, limit, offset, &[], &[])?;
+            let page_ids: Vec<String> = summaries.iter().map(|s| s.id.clone()).collect();
+            let change_counts = batch_query_budget_change_counts(conn, &page_ids)?;
 
-            let mut budgets = Vec::with_capacity(summaries.len());
-            for summary in summaries {
-                let change_count = *change_counts.get(&summary.id).unwrap_or(&0);
-                budgets.push(BudgetDetailDto {
-                    summary,
-                    change_count,
-                });
-            }
-            budgets.sort_by(|a, b| {
-                status_sort_rank(a.summary.status)
-                    .cmp(&status_sort_rank(b.summary.status))
-                    .then_with(|| a.summary.end_date.cmp(&b.summary.end_date))
-                    .then_with(|| a.summary.id.cmp(&b.summary.id))
-            });
+            let budgets = summaries
+                .into_iter()
+                .map(|summary| {
+                    let change_count = *change_counts.get(&summary.id).unwrap_or(&0);
+                    BudgetDetailDto {
+                        summary,
+                        change_count,
+                    }
+                })
+                .collect();
 
             Ok(BudgetsView {
                 revision,
                 today,
                 savings_pool_id,
                 unallocated_pool_id,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
                 budgets,
             })
         })
@@ -292,12 +358,86 @@ impl SqlCipherLedgerStore {
     }
 
     pub fn query_categories_view(&self) -> Result<CategoriesView, CoreError> {
+        self.query_categories_view_paged(None, OPTION_PAGE_DEFAULT_LIMIT, 0)
+    }
+
+    pub fn query_categories_view_paged(
+        &self,
+        keyword: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<CategoriesView, CoreError> {
         self.with_read_tx(|conn| {
             let revision = read_revision(conn)?;
-            let categories = query_active_categories(conn)?;
+            let (total_count, clamped_limit, effective_offset, has_more, categories, _) =
+                query_category_options_in_tx(conn, keyword, limit, offset, &[])?;
             Ok(CategoriesView {
                 revision,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
                 categories,
+            })
+        })
+    }
+
+    pub fn query_category_options(
+        &self,
+        keyword: Option<&str>,
+        limit: u32,
+        offset: u32,
+        selected_ids: &[String],
+    ) -> Result<CategoryOptionsPageView, CoreError> {
+        self.with_read_tx(|conn| {
+            let revision = read_revision(conn)?;
+            let (total_count, clamped_limit, effective_offset, has_more, items, selected_items) =
+                query_category_options_in_tx(conn, keyword, limit, offset, selected_ids)?;
+            Ok(CategoryOptionsPageView {
+                revision,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
+                items,
+                selected_items,
+            })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_budget_options(
+        &self,
+        today: LedgerDate,
+        keyword: Option<&str>,
+        include_archived: bool,
+        limit: u32,
+        offset: u32,
+        selected_budget_ids: &[String],
+        selected_pool_ids: &[String],
+    ) -> Result<BudgetOptionsPageView, CoreError> {
+        self.with_read_tx(|conn| {
+            let revision = read_revision(conn)?;
+            let (total_count, clamped_limit, effective_offset, has_more, items, selected_items) =
+                query_budget_options_in_tx(
+                    conn,
+                    today,
+                    keyword,
+                    include_archived,
+                    limit,
+                    offset,
+                    selected_budget_ids,
+                    selected_pool_ids,
+                )?;
+            Ok(BudgetOptionsPageView {
+                revision,
+                today,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
+                items,
+                selected_items,
             })
         })
     }
@@ -307,18 +447,86 @@ impl SqlCipherLedgerStore {
         today: LedgerDate,
         selected_expense_id: Option<&str>,
     ) -> Result<QuickEntryMetaView, CoreError> {
+        self.query_quick_entry_meta_with_selected(today, selected_expense_id, None, &[], &[])
+    }
+
+    pub fn query_quick_entry_meta_with_selected(
+        &self,
+        today: LedgerDate,
+        selected_expense_id: Option<&str>,
+        selected_category_id: Option<&str>,
+        selected_budget_ids: &[String],
+        selected_pool_ids: &[String],
+    ) -> Result<QuickEntryMetaView, CoreError> {
+        let sel_cats: Vec<String> = selected_category_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| vec![s.to_owned()])
+            .unwrap_or_default();
         self.with_read_tx(|conn| {
             let revision = read_revision(conn)?;
             let (savings_pool_id, unallocated_pool_id) = query_singleton_pool_ids(conn)?;
-            let categories = query_active_categories(conn)?;
-            let pool_balances = query_pool_balances(conn)?;
-            let mut budgets = query_budget_summaries(conn, today, &pool_balances)?;
-            budgets.sort_by(|a, b| {
-                status_sort_rank(a.status)
-                    .cmp(&status_sort_rank(b.status))
-                    .then_with(|| a.end_date.cmp(&b.end_date))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
+            let norm_cats = normalize_selected_ids(&sel_cats);
+            let norm_bids = normalize_selected_ids(selected_budget_ids);
+            let non_singleton_pool_ids: Vec<String> = selected_pool_ids
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty() && *s != savings_pool_id && *s != unallocated_pool_id)
+                .map(str::to_owned)
+                .collect();
+            let norm_pids = normalize_selected_ids(&non_singleton_pool_ids);
+            let selected_ids_truncated =
+                norm_cats.truncated || norm_bids.truncated || norm_pids.truncated;
+
+            let (categories_total_count, _, _, categories_has_more, mut categories, sel_cat_items) =
+                query_category_options_in_tx(
+                    conn,
+                    None,
+                    OPTION_PAGE_DEFAULT_LIMIT,
+                    0,
+                    &norm_cats.ids,
+                )?;
+            let mut seen_cats: HashSet<String> = categories.iter().map(|c| c.id.clone()).collect();
+            for item in sel_cat_items {
+                if seen_cats.insert(item.id.clone()) {
+                    categories.push(item);
+                }
+            }
+            let (budgets_total_count, _, _, budgets_has_more, mut budgets, sel_budget_items) =
+                query_budget_options_in_tx(
+                    conn,
+                    today,
+                    None,
+                    true,
+                    OPTION_PAGE_DEFAULT_LIMIT,
+                    0,
+                    &norm_bids.ids,
+                    &norm_pids.ids,
+                )?;
+            let mut seen_budgets: HashSet<String> = budgets.iter().map(|b| b.id.clone()).collect();
+            for item in sel_budget_items {
+                if seen_budgets.insert(item.id.clone()) {
+                    budgets.push(item);
+                }
+            }
+            let found_pool_ids: HashSet<&str> =
+                budgets.iter().map(|b| b.pool_id.as_str()).collect();
+            let missing_selected_category_ids: Vec<String> = norm_cats
+                .ids
+                .into_iter()
+                .filter(|id| !seen_cats.contains(id))
+                .collect();
+            let missing_selected_budget_ids: Vec<String> = norm_bids
+                .ids
+                .into_iter()
+                .filter(|id| !seen_budgets.contains(id))
+                .collect();
+            let missing_selected_pool_ids: Vec<String> = norm_pids
+                .ids
+                .into_iter()
+                .filter(|id| !found_pool_ids.contains(id.as_str()))
+                .collect();
+
             let refundable_expenses =
                 query_refundable_expenses(conn, REFUNDABLE_OPTION_LIMIT, selected_expense_id)?;
 
@@ -328,28 +536,46 @@ impl SqlCipherLedgerStore {
                 savings_pool_id,
                 unallocated_pool_id,
                 categories,
+                categories_total_count,
+                categories_has_more,
                 budgets,
+                budgets_total_count,
+                budgets_has_more,
                 refundable_expenses,
+                missing_selected_category_ids,
+                missing_selected_budget_ids,
+                missing_selected_pool_ids,
+                selected_ids_truncated,
             })
         })
     }
 
     pub fn query_funds_view(&self, today: LedgerDate) -> Result<FundsView, CoreError> {
+        self.query_funds_view_paged(today, None, OPTION_PAGE_DEFAULT_LIMIT, 0)
+    }
+
+    pub fn query_funds_view_paged(
+        &self,
+        today: LedgerDate,
+        keyword: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<FundsView, CoreError> {
         self.with_read_tx(|conn| {
             let revision = read_revision(conn)?;
             let (savings_pool_id, unallocated_pool_id) = query_singleton_pool_ids(conn)?;
-            let pool_balances = query_pool_balances(conn)?;
-            let pool_deficits = query_pool_deficits(conn)?;
-            let pool_lot_stats = query_pool_active_lot_stats(conn)?;
-            let pools = query_active_pool_summaries(
-                conn,
-                today,
-                &pool_balances,
-                &pool_deficits,
-                &pool_lot_stats,
-            )?;
-            let savings_balance_cents = *pool_balances.get(&savings_pool_id).unwrap_or(&0);
-            let unallocated_balance_cents = *pool_balances.get(&unallocated_pool_id).unwrap_or(&0);
+            let singleton_ids = vec![savings_pool_id.clone(), unallocated_pool_id.clone()];
+            let singleton_pools = query_pool_summaries_by_ids_in_tx(conn, today, &singleton_ids)?;
+            let savings_balance_cents = singleton_pools
+                .iter()
+                .find(|p| p.id == savings_pool_id)
+                .map_or(0, |p| p.balance_cents);
+            let unallocated_balance_cents = singleton_pools
+                .iter()
+                .find(|p| p.id == unallocated_pool_id)
+                .map_or(0, |p| p.balance_cents);
+            let (pools_total_count, pools_limit, pools_offset, pools_has_more, pools, _) =
+                query_pool_summaries_page_in_tx(conn, today, keyword, true, limit, offset, &[])?;
             let active_lots = query_active_fund_lots(conn, ACTIVE_LOTS_LIMIT)?;
             let recent_transfers = query_recent_transfers(conn, today, RECENT_TRANSFERS_LIMIT)?;
 
@@ -360,9 +586,48 @@ impl SqlCipherLedgerStore {
                 unallocated_pool_id,
                 savings_balance_cents,
                 unallocated_balance_cents,
+                singleton_pools,
+                pools_total_count,
+                pools_limit,
+                pools_offset,
+                pools_has_more,
                 pools,
                 active_lots,
                 recent_transfers,
+            })
+        })
+    }
+
+    pub fn query_pool_options(
+        &self,
+        today: LedgerDate,
+        keyword: Option<&str>,
+        include_archived: bool,
+        limit: u32,
+        offset: u32,
+        selected_pool_ids: &[String],
+    ) -> Result<PoolOptionsPageView, CoreError> {
+        self.with_read_tx(|conn| {
+            let revision = read_revision(conn)?;
+            let (total_count, clamped_limit, effective_offset, has_more, items, selected_items) =
+                query_pool_summaries_page_in_tx(
+                    conn,
+                    today,
+                    keyword,
+                    include_archived,
+                    limit,
+                    offset,
+                    selected_pool_ids,
+                )?;
+            Ok(PoolOptionsPageView {
+                revision,
+                today,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
+                items,
+                selected_items,
             })
         })
     }
@@ -425,7 +690,10 @@ impl SqlCipherLedgerStore {
         budget_id: &str,
         window_start: Option<LedgerDate>,
         window_end: Option<LedgerDate>,
+        limit: u32,
+        offset: u32,
     ) -> Result<MissedExpensesView, CoreError> {
+        let clamped_limit = limit.clamp(MIN_PAGE_LIMIT, MAX_PAGE_LIMIT);
         self.with_read_tx(|conn| {
             let revision = read_revision(conn)?;
             let (name, start_s, end_s): (String, String, String) = {
@@ -464,11 +732,41 @@ impl SqlCipherLedgerStore {
                     budget_name: name,
                     start_date: eff_start,
                     end_date: eff_end,
+                    total_count: 0,
+                    limit: clamped_limit,
+                    offset: 0,
+                    has_more: false,
                     items: Vec::new(),
                 });
             }
             let eff_start_s = eff_start.to_iso_string();
             let eff_end_s = eff_end.to_iso_string();
+
+            let total_count_i64: i64 = {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT COUNT(*) \
+                         FROM transactions e \
+                         WHERE e.type = 'expense' AND e.deleted_at IS NULL \
+                           AND e.accounting_date BETWEEN ?1 AND ?2 \
+                           AND NOT EXISTS ( \
+                               SELECT 1 FROM expense_budget_links l \
+                               WHERE l.expense_id = e.id AND l.budget_id = ?3 \
+                           )",
+                    )
+                    .map_err(db_err)?;
+                stmt.query_row(params![eff_start_s, eff_end_s, budget_id], |r| r.get(0))
+                    .map_err(db_err)?
+            };
+            let total_count = u64::try_from(total_count_i64).unwrap_or(0);
+            let effective_offset = if total_count == 0 {
+                0
+            } else if u64::from(offset) >= total_count {
+                let last_page = (total_count - 1) / u64::from(clamped_limit);
+                u32::try_from(last_page * u64::from(clamped_limit)).unwrap_or(0)
+            } else {
+                offset
+            };
 
             let mut stmt = conn
                 .prepare_cached(
@@ -487,20 +785,30 @@ impl SqlCipherLedgerStore {
                            SELECT 1 FROM expense_budget_links l \
                            WHERE l.expense_id = e.id AND l.budget_id = ?3 \
                        ) \
-                     ORDER BY e.accounting_date DESC, e.recorded_at DESC, e.id DESC",
+                     ORDER BY e.accounting_date DESC, e.recorded_at DESC, e.id DESC \
+                     LIMIT ?4 OFFSET ?5",
                 )
                 .map_err(db_err)?;
             let rows = stmt
-                .query_map(params![eff_start_s, eff_end_s, budget_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                })
+                .query_map(
+                    params![
+                        eff_start_s,
+                        eff_end_s,
+                        budget_id,
+                        i64::from(clamped_limit),
+                        i64::from(effective_offset)
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, String>(5)?,
+                        ))
+                    },
+                )
                 .map_err(db_err)?;
 
             let mut items = Vec::new();
@@ -520,6 +828,7 @@ impl SqlCipherLedgerStore {
                     note,
                 });
             }
+            let has_more = u64::from(effective_offset) + (items.len() as u64) < total_count;
 
             Ok(MissedExpensesView {
                 revision,
@@ -527,23 +836,162 @@ impl SqlCipherLedgerStore {
                 budget_name: name,
                 start_date: eff_start,
                 end_date: eff_end,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
                 items,
             })
         })
     }
 
-    pub fn query_trash_view(&self, now: i64) -> Result<TrashView, CoreError> {
+    /// R27 (Plan A): Lists active linked expenses that would fall outside the proposed budget range.
+    pub fn preview_update_budget(
+        &self,
+        budget_id: &str,
+        new_start: LedgerDate,
+        new_end: LedgerDate,
+    ) -> Result<UpdateBudgetPreviewDto, CoreError> {
+        let _ = DateRange::new(new_start, new_end)?;
         self.with_read_tx(|conn| {
             let revision = read_revision(conn)?;
+            let (budget_name, old_start_s, old_end_s, status_s): (String, String, String, String) = {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT name, start_date, end_date, status FROM budgets WHERE id = ?1",
+                    )
+                    .map_err(db_err)?;
+                stmt.query_row(params![budget_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| {
+                    CoreError::validation(
+                        codes::BUDGET_NOT_FOUND,
+                        format!("budget '{budget_id}' not found"),
+                    )
+                })?
+            };
+            if BudgetStatus::parse(&status_s)? == BudgetStatus::Deleted {
+                return Err(CoreError::validation(
+                    codes::BUDGET_DELETED,
+                    format!("budget '{budget_id}' is deleted"),
+                ));
+            }
+            let old_start_date = LedgerDate::parse(&old_start_s)?;
+            let old_end_date = LedgerDate::parse(&old_end_s)?;
+            let mut out_of_range_expenses = Vec::new();
+            if (new_start, new_end) != (old_start_date, old_end_date) {
+                let new_start_s = new_start.to_iso_string();
+                let new_end_s = new_end.to_iso_string();
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT e.id, e.accounting_date, e.category_name_snapshot, \
+                                e.amount_cents, COALESCE(rf.refunded_cents, 0), e.note \
+                         FROM expense_budget_links l \
+                         JOIN transactions e ON e.id = l.expense_id \
+                         LEFT JOIN ( \
+                             SELECT original_expense_id, SUM(amount_cents) AS refunded_cents \
+                             FROM transactions \
+                             WHERE type = 'refund' AND deleted_at IS NULL \
+                             GROUP BY original_expense_id \
+                         ) rf ON rf.original_expense_id = e.id \
+                         WHERE l.budget_id = ?1 \
+                           AND e.type = 'expense' AND e.deleted_at IS NULL \
+                           AND (e.accounting_date < ?2 OR e.accounting_date > ?3) \
+                         ORDER BY e.accounting_date ASC, e.recorded_at ASC, e.id ASC",
+                    )
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map(params![budget_id, new_start_s, new_end_s], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    })
+                    .map_err(db_err)?;
+                for row in rows {
+                    let (
+                        expense_id,
+                        date_s,
+                        category_name_snapshot,
+                        amount_cents,
+                        refunded_cents,
+                        note,
+                    ) = row.map_err(db_err)?;
+                    let net_expense_cents = Money::from_cents(amount_cents)
+                        .checked_sub(Money::from_cents(refunded_cents))?
+                        .cents();
+                    out_of_range_expenses.push(BudgetOutOfRangeExpenseDto {
+                        expense_id,
+                        accounting_date: LedgerDate::parse(&date_s)?,
+                        category_name_snapshot,
+                        amount_cents,
+                        refunded_cents,
+                        net_expense_cents,
+                        note,
+                    });
+                }
+            }
+            Ok(UpdateBudgetPreviewDto {
+                revision,
+                budget_id: budget_id.to_owned(),
+                budget_name,
+                old_start_date,
+                old_end_date,
+                new_start_date: new_start,
+                new_end_date: new_end,
+                out_of_range_expenses,
+            })
+        })
+    }
+
+    pub fn query_trash_view(&self, now: i64) -> Result<TrashView, CoreError> {
+        self.query_trash_view_paged(now, TRASH_PAGE_DEFAULT_LIMIT, 0)
+    }
+
+    pub fn query_trash_view_paged(
+        &self,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<TrashView, CoreError> {
+        let clamped_limit = limit.clamp(MIN_PAGE_LIMIT, MAX_PAGE_LIMIT);
+        self.with_read_tx(|conn| {
+            let revision = read_revision(conn)?;
+            let total_count_i64: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM trash_groups")
+                .map_err(db_err)?
+                .query_row([], |r| r.get(0))
+                .map_err(db_err)?;
+            let total_count = u64::try_from(total_count_i64).unwrap_or(0);
+            let effective_offset = if total_count == 0 {
+                0
+            } else if u64::from(offset) >= total_count {
+                let last_page = (total_count - 1) / u64::from(clamped_limit);
+                u32::try_from(last_page * u64::from(clamped_limit)).unwrap_or(0)
+            } else {
+                offset
+            };
+
             let raw_groups: Vec<(String, String, i64, i64)> = {
                 let mut stmt = conn
                     .prepare_cached(
                         "SELECT group_id, member_refs, deleted_at, purge_after \
-                         FROM trash_groups ORDER BY deleted_at DESC, group_id ASC",
+                         FROM trash_groups ORDER BY deleted_at DESC, group_id ASC \
+                         LIMIT ?1 OFFSET ?2",
                     )
                     .map_err(db_err)?;
                 let rows = stmt
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .query_map(
+                        params![i64::from(clamped_limit), i64::from(effective_offset)],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
                     .map_err(db_err)?;
                 rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
             };
@@ -615,9 +1063,15 @@ impl SqlCipherLedgerStore {
                 });
             }
 
+            let has_more =
+                u64::from(effective_offset).saturating_add(groups.len() as u64) < total_count;
             Ok(TrashView {
                 revision,
                 now,
+                total_count,
+                limit: clamped_limit,
+                offset: effective_offset,
+                has_more,
                 groups,
             })
         })
@@ -757,6 +1211,53 @@ impl SqlCipherLedgerStore {
             let preview = ImpactPlanner::preview_restore_trash_group(&snapshot, group_id)?;
             let pool_names = query_all_pool_names(conn)?;
             map_impact_preview_to_dto(conn, snapshot.revision, preview, &pool_names)
+        })
+    }
+
+    pub fn preview_soft_delete_budget(
+        &self,
+        budget_id: &str,
+    ) -> Result<BudgetDeletePreviewDto, CoreError> {
+        self.with_read_tx(|conn| {
+            let snapshot = load_snapshot_from_conn(conn)?;
+            let prev = ImpactPlanner::preview_soft_delete_budget(&snapshot, budget_id)?;
+            Ok(BudgetDeletePreviewDto {
+                revision: snapshot.revision,
+                budget_id: prev.budget_id,
+                budget_name: prev.budget_name,
+                remaining_balance_cents: prev.remaining_balance.cents(),
+                external_funded_remaining_cents: prev.external_funded_remaining.cents(),
+                active_linked_expense_count: prev.active_linked_expense_count,
+                trashed_linked_expense_group_count: prev.trashed_linked_expense_group_count,
+                requires_evacuation: prev.requires_evacuation,
+                savings_pool_id: prev.savings_pool_id,
+                unallocated_pool_id: prev.unallocated_pool_id,
+            })
+        })
+    }
+
+    pub fn preview_purge_trash_group(
+        &self,
+        group_id: &str,
+    ) -> Result<PurgeTrashGroupPreviewDto, CoreError> {
+        self.with_read_tx(|conn| {
+            let snapshot = load_snapshot_from_conn(conn)?;
+            let prev = ImpactPlanner::preview_purge_trash_group(&snapshot, group_id)?;
+            Ok(PurgeTrashGroupPreviewDto {
+                revision: snapshot.revision,
+                group_id: prev.group_id,
+                has_budget_member: prev.has_budget_member,
+                budget_id: prev.budget_id,
+                budget_name: prev.budget_name,
+                remaining_balance_cents: prev.remaining_balance.cents(),
+                external_funded_remaining_cents: prev.external_funded_remaining.cents(),
+                active_linked_expense_count: prev.active_linked_expense_count,
+                trashed_linked_expense_group_count: prev.trashed_linked_expense_group_count,
+                trashed_allocated_income_group_count: prev.trashed_allocated_income_group_count,
+                requires_evacuation: prev.requires_evacuation,
+                savings_pool_id: prev.savings_pool_id,
+                unallocated_pool_id: prev.unallocated_pool_id,
+            })
         })
     }
 
@@ -907,13 +1408,21 @@ fn map_impact_preview_to_dto(
                 overdraft_amount_cents: w.overdraft_amount.cents(),
             })
             .collect(),
+        invalid_linked_budgets: preview
+            .invalid_linked_budgets
+            .into_iter()
+            .map(|(budget_id, budget_name)| InvalidLinkedBudgetDto {
+                budget_id,
+                budget_name,
+            })
+            .collect(),
         requires_replacement_selection: preview.requires_replacement_selection,
         is_feasible: preview.is_feasible,
         blocking_reason: preview.blocking_reason,
     })
 }
 
-fn status_sort_rank(status: BudgetStatus) -> u8 {
+pub(crate) fn status_sort_rank(status: BudgetStatus) -> u8 {
     match status {
         BudgetStatus::Active => 0,
         BudgetStatus::Future => 1,
@@ -946,7 +1455,7 @@ fn query_has_any_active_data(conn: &Connection) -> Result<bool, CoreError> {
     Ok(exists != 0)
 }
 
-fn escape_like_pattern(raw: &str) -> String {
+pub(crate) fn escape_like_pattern(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('%');
     for ch in raw.chars() {
@@ -968,7 +1477,7 @@ fn build_tx_where_clause(
     include_kind: bool,
 ) -> (String, Vec<Value>) {
     let p = if alias.is_empty() {
-        String::new()
+        "transactions.".to_owned()
     } else {
         format!("{alias}.")
     };
@@ -1037,13 +1546,13 @@ fn query_period_totals_filtered(
 ) -> Result<PeriodTotalsDto, CoreError> {
     // Summary strip ignores kind filter for coherent income/expense/net summary,
     // while strictly honoring date, category, budget, and keyword filters.
-    let (where_sql, args) = build_tx_where_clause(filter, "", false);
+    let (where_sql, args) = build_tx_where_clause(filter, "t", false);
     let sum_sql = format!(
         "SELECT \
-             COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents ELSE 0 END), 0), \
-             COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0), \
-             COALESCE(SUM(CASE WHEN type = 'refund' THEN amount_cents ELSE 0 END), 0) \
-         FROM transactions WHERE {where_sql}"
+             COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount_cents ELSE 0 END), 0), \
+             COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount_cents ELSE 0 END), 0), \
+             COALESCE(SUM(CASE WHEN t.type = 'refund' THEN t.amount_cents ELSE 0 END), 0) \
+         FROM transactions t WHERE {where_sql}"
     );
     let (gross_expense_cents, total_income_cents, period_refund_arrivals_cents): (i64, i64, i64) = {
         let mut stmt = conn.prepare_cached(&sum_sql).map_err(db_err)?;
@@ -1443,100 +1952,385 @@ fn query_monthly_savings_trend(
     Ok(points)
 }
 
-fn query_pool_balances(conn: &Connection) -> Result<HashMap<String, i64>, CoreError> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT pool_id, COALESCE(SUM(delta_cents), 0) FROM postings GROUP BY pool_id",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(db_err)?;
-    let mut balances = HashMap::new();
-    for row in rows {
-        let (pool_id, bal) = row.map_err(db_err)?;
-        balances.insert(pool_id, bal);
-    }
-    Ok(balances)
-}
-
-fn query_budget_net_spent(conn: &Connection) -> Result<HashMap<String, i64>, CoreError> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT l.budget_id, \
-                    COALESCE(SUM(l.deducted_amount_cents), 0) - COALESCE(SUM(ref.refunded_cents), 0) AS net_spent_cents \
-             FROM expense_budget_links l \
-             JOIN transactions e ON e.id = l.expense_id AND e.deleted_at IS NULL AND e.type = 'expense' \
-             LEFT JOIN ( \
-                 SELECT original_expense_id, SUM(amount_cents) AS refunded_cents \
-                 FROM transactions \
-                 WHERE type = 'refund' AND deleted_at IS NULL \
-                 GROUP BY original_expense_id \
-             ) ref ON ref.original_expense_id = e.id \
-             GROUP BY l.budget_id",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(db_err)?;
+fn batch_query_budget_change_counts(
+    conn: &Connection,
+    budget_ids: &[String],
+) -> Result<HashMap<String, u64>, CoreError> {
     let mut map = HashMap::new();
-    for row in rows {
-        let (budget_id, net_spent) = row.map_err(db_err)?;
-        map.insert(budget_id, net_spent);
+    if budget_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in budget_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT budget_id, COUNT(*) FROM budget_changes \
+             WHERE budget_id IN ({}) GROUP BY budget_id",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (bid, cnt) = row.map_err(db_err)?;
+            map.insert(bid, u64::try_from(cnt).unwrap_or(0));
+        }
     }
     Ok(map)
 }
 
-fn query_budget_summaries(
+struct NormalizedSelectedIds {
+    ids: Vec<String>,
+    truncated: bool,
+}
+
+fn normalize_selected_ids(ids: &[String]) -> NormalizedSelectedIds {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut truncated = false;
+    for raw in ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_owned()) {
+            if out.len() >= MAX_SELECTED_OPTION_IDS {
+                truncated = true;
+                break;
+            }
+            out.push(trimmed.to_owned());
+        }
+    }
+    NormalizedSelectedIds {
+        ids: out,
+        truncated,
+    }
+}
+
+fn batch_query_category_tx_counts(
+    conn: &Connection,
+    category_ids: &[String],
+) -> Result<HashMap<String, u64>, CoreError> {
+    let mut map: HashMap<String, u64> = HashMap::new();
+    if category_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in category_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT category_id, COUNT(*) FROM transactions \
+             WHERE deleted_at IS NULL AND category_id IN ({}) \
+             GROUP BY category_id",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (cid, cnt) = row.map_err(db_err)?;
+            map.insert(cid, u64::try_from(cnt).unwrap_or(0));
+        }
+    }
+    Ok(map)
+}
+
+pub(crate) fn query_categories_by_ids(
+    conn: &Connection,
+    ids: &[String],
+) -> Result<Vec<CategoryItemDto>, CoreError> {
+    let dedup = normalize_selected_ids(ids).ids;
+    if dedup.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut raw: Vec<(String, String, bool, i64)> = Vec::new();
+    for chunk in dedup.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT id, name, is_preset, sort_order FROM categories \
+             WHERE deleted_at IS NULL AND id IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            raw.push(row.map_err(db_err)?);
+        }
+    }
+    raw.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+    let fetched_ids: Vec<String> = raw.iter().map(|(id, ..)| id.clone()).collect();
+    let tx_counts = batch_query_category_tx_counts(conn, &fetched_ids)?;
+    Ok(raw
+        .into_iter()
+        .map(|(id, name, is_preset, _)| {
+            let tx_count = tx_counts.get(&id).copied().unwrap_or(0);
+            CategoryItemDto {
+                id,
+                name,
+                is_preset,
+                tx_count,
+            }
+        })
+        .collect())
+}
+
+pub(crate) type OptionPageTuple<T> = (u64, u32, u32, bool, Vec<T>, Vec<T>);
+
+pub(crate) fn query_category_options_in_tx(
+    conn: &Connection,
+    keyword: Option<&str>,
+    limit: u32,
+    offset: u32,
+    selected_ids: &[String],
+) -> Result<OptionPageTuple<CategoryItemDto>, CoreError> {
+    let clamped_limit = limit.clamp(MIN_PAGE_LIMIT, MAX_PAGE_LIMIT);
+    let trimmed_kw = keyword.map(str::trim).filter(|s| !s.is_empty());
+    let (where_sql, mut args): (String, Vec<Value>) = if let Some(kw) = trimmed_kw {
+        (
+            "c.deleted_at IS NULL AND c.name LIKE ? ESCAPE '\\'".to_owned(),
+            vec![Value::Text(escape_like_pattern(kw))],
+        )
+    } else {
+        ("c.deleted_at IS NULL".to_owned(), Vec::new())
+    };
+
+    let count_sql = format!("SELECT COUNT(*) FROM categories c WHERE {where_sql}");
+    let total_count_i64: i64 = conn
+        .prepare_cached(&count_sql)
+        .map_err(db_err)?
+        .query_row(params_from_iter(args.iter()), |r| r.get(0))
+        .map_err(db_err)?;
+    let total_count = u64::try_from(total_count_i64).unwrap_or(0);
+    let effective_offset = if total_count == 0 {
+        0
+    } else if u64::from(offset) >= total_count {
+        let last_page = (total_count - 1) / u64::from(clamped_limit);
+        u32::try_from(last_page * u64::from(clamped_limit)).unwrap_or(0)
+    } else {
+        offset
+    };
+
+    args.push(Value::Integer(i64::from(clamped_limit)));
+    args.push(Value::Integer(i64::from(effective_offset)));
+    let list_sql = format!(
+        "SELECT c.id, c.name, c.is_preset FROM categories c \
+         WHERE {where_sql} \
+         ORDER BY c.sort_order ASC, c.id ASC \
+         LIMIT ? OFFSET ?"
+    );
+    let raw_page: Vec<(String, String, bool)> = {
+        let mut stmt = conn.prepare_cached(&list_sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(args.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+    };
+
+    let dedup_selected = normalize_selected_ids(selected_ids).ids;
+    let page_id_set: HashSet<&str> = raw_page.iter().map(|(id, ..)| id.as_str()).collect();
+    let missing_selected: Vec<String> = dedup_selected
+        .iter()
+        .filter(|id| !page_id_set.contains(id.as_str()))
+        .cloned()
+        .collect();
+
+    let mut raw_missing: Vec<(String, String, bool, i64)> = Vec::new();
+    for chunk in missing_selected.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT id, name, is_preset, sort_order FROM categories \
+             WHERE deleted_at IS NULL AND id IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            raw_missing.push(row.map_err(db_err)?);
+        }
+    }
+    raw_missing.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+
+    let mut all_ids_for_counts: Vec<String> = raw_page.iter().map(|(id, ..)| id.clone()).collect();
+    for (id, ..) in &raw_missing {
+        all_ids_for_counts.push(id.clone());
+    }
+    let tx_counts = batch_query_category_tx_counts(conn, &all_ids_for_counts)?;
+
+    let items: Vec<CategoryItemDto> = raw_page
+        .into_iter()
+        .map(|(id, name, is_preset)| {
+            let tx_count = tx_counts.get(&id).copied().unwrap_or(0);
+            CategoryItemDto {
+                id,
+                name,
+                is_preset,
+                tx_count,
+            }
+        })
+        .collect();
+
+    let mut by_id: HashMap<&str, &CategoryItemDto> =
+        items.iter().map(|c| (c.id.as_str(), c)).collect();
+    let missing_items: Vec<CategoryItemDto> = raw_missing
+        .into_iter()
+        .map(|(id, name, is_preset, _)| {
+            let tx_count = tx_counts.get(&id).copied().unwrap_or(0);
+            CategoryItemDto {
+                id,
+                name,
+                is_preset,
+                tx_count,
+            }
+        })
+        .collect();
+    for c in &missing_items {
+        by_id.insert(c.id.as_str(), c);
+    }
+
+    let selected_items: Vec<CategoryItemDto> = dedup_selected
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).map(|c| (*c).clone()))
+        .collect();
+
+    let has_more = u64::from(effective_offset).saturating_add(items.len() as u64) < total_count;
+    Ok((
+        total_count,
+        clamped_limit,
+        effective_offset,
+        has_more,
+        items,
+        selected_items,
+    ))
+}
+
+type RawBudgetSummaryRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+);
+
+fn batch_query_pool_balances(
+    conn: &Connection,
+    pool_ids: &[String],
+) -> Result<HashMap<String, i64>, CoreError> {
+    let mut map: HashMap<String, i64> = HashMap::new();
+    if pool_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT pool_id, COALESCE(SUM(delta_cents), 0) FROM postings \
+             WHERE pool_id IN ({}) GROUP BY pool_id",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (pid, bal) = row.map_err(db_err)?;
+            map.insert(pid, bal);
+        }
+    }
+    Ok(map)
+}
+
+fn batch_query_budget_net_spent(
+    conn: &Connection,
+    budget_ids: &[String],
+) -> Result<HashMap<String, i64>, CoreError> {
+    let mut map: HashMap<String, i64> = HashMap::new();
+    if budget_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in budget_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT l.budget_id, \
+                    COALESCE(SUM(l.deducted_amount_cents), 0) - COALESCE(SUM( \
+                        (SELECT COALESCE(SUM(r.amount_cents), 0) \
+                         FROM transactions r \
+                         WHERE r.original_expense_id = e.id \
+                           AND r.type = 'refund' \
+                           AND r.deleted_at IS NULL) \
+                    ), 0) AS net_spent_cents \
+             FROM expense_budget_links l \
+             JOIN transactions e ON e.id = l.expense_id AND e.deleted_at IS NULL AND e.type = 'expense' \
+             WHERE l.budget_id IN ({}) \
+             GROUP BY l.budget_id",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (bid, spent) = row.map_err(db_err)?;
+            map.insert(bid, spent);
+        }
+    }
+    Ok(map)
+}
+
+fn build_budget_summary_dtos(
     conn: &Connection,
     today: LedgerDate,
-    pool_balances: &HashMap<String, i64>,
+    raw_rows: Vec<RawBudgetSummaryRow>,
 ) -> Result<Vec<BudgetSummaryDto>, CoreError> {
-    let net_spent_by_budget = query_budget_net_spent(conn)?;
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT b.id, b.pool_id, b.name, b.amount_cents, b.start_date, b.end_date, \
-                    b.status, b.lifecycle_generation, COALESCE(s.carried_amount_cents, 0) \
-             FROM budgets b \
-             LEFT JOIN budget_settlements s \
-               ON s.budget_id = b.id AND s.lifecycle_generation = b.lifecycle_generation \
-             WHERE b.status != 'deleted' \
-             ORDER BY b.id ASC",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, i64>(7)?,
-                row.get::<_, i64>(8)?,
-            ))
-        })
-        .map_err(db_err)?;
+    if raw_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let budget_ids: Vec<String> = raw_rows.iter().map(|r| r.0.clone()).collect();
+    let pool_ids: Vec<String> = raw_rows.iter().map(|r| r.1.clone()).collect();
+    let pool_balances = batch_query_pool_balances(conn, &pool_ids)?;
+    let net_spent_by_budget = batch_query_budget_net_spent(conn, &budget_ids)?;
 
-    let mut out = Vec::new();
-    for row in rows {
-        let (
-            id,
-            pool_id,
-            name,
-            amount_cents,
-            start_s,
-            end_s,
-            status_s,
-            gen_i64,
-            settled_carried_cents,
-        ) = row.map_err(db_err)?;
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for (
+        id,
+        pool_id,
+        name,
+        amount_cents,
+        start_s,
+        end_s,
+        status_s,
+        gen_i64,
+        settled_carried_cents,
+    ) in raw_rows
+    {
         let start_date = LedgerDate::parse(&start_s)?;
         let end_date = LedgerDate::parse(&end_s)?;
         let range = DateRange::new(start_date, end_date)?;
@@ -1572,64 +2366,256 @@ fn query_budget_summaries(
     Ok(out)
 }
 
-fn query_budget_change_counts(conn: &Connection) -> Result<HashMap<String, u64>, CoreError> {
-    let mut stmt = conn
-        .prepare_cached("SELECT budget_id, COUNT(*) FROM budget_changes GROUP BY budget_id")
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-        .map_err(db_err)?;
-    let mut map = HashMap::new();
-    for row in rows {
-        let (bid, cnt) = row.map_err(db_err)?;
-        map.insert(bid, u64::try_from(cnt).unwrap_or(0));
+fn fetch_raw_budgets_by_ids_or_pools(
+    conn: &Connection,
+    budget_ids: &[String],
+    pool_ids: &[String],
+    include_deleted: bool,
+) -> Result<Vec<RawBudgetSummaryRow>, CoreError> {
+    let mut rows_out: Vec<RawBudgetSummaryRow> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let deleted_clause = if include_deleted {
+        ""
+    } else {
+        " AND b.status != 'deleted'"
+    };
+
+    for chunk in budget_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT b.id, b.pool_id, b.name, b.amount_cents, b.start_date, b.end_date, \
+                    b.status, b.lifecycle_generation, COALESCE(s.carried_amount_cents, 0) \
+             FROM budgets b \
+             LEFT JOIN budget_settlements s \
+               ON s.budget_id = b.id AND s.lifecycle_generation = b.lifecycle_generation \
+             WHERE b.id IN ({}){deleted_clause}",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let item = row.map_err(db_err)?;
+            if seen_ids.insert(item.0.clone()) {
+                rows_out.push(item);
+            }
+        }
     }
-    Ok(map)
+
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT b.id, b.pool_id, b.name, b.amount_cents, b.start_date, b.end_date, \
+                    b.status, b.lifecycle_generation, COALESCE(s.carried_amount_cents, 0) \
+             FROM budgets b \
+             LEFT JOIN budget_settlements s \
+               ON s.budget_id = b.id AND s.lifecycle_generation = b.lifecycle_generation \
+             WHERE b.pool_id IN ({}){deleted_clause}",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let item = row.map_err(db_err)?;
+            if seen_ids.insert(item.0.clone()) {
+                rows_out.push(item);
+            }
+        }
+    }
+
+    Ok(rows_out)
 }
 
-fn query_active_categories(conn: &Connection) -> Result<Vec<CategoryItemDto>, CoreError> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT c.id, c.name, c.is_preset, COUNT(t.id) AS tx_count \
-             FROM categories c \
-             LEFT JOIN transactions t ON t.category_id = c.id AND t.deleted_at IS NULL \
-             WHERE c.deleted_at IS NULL \
-             GROUP BY c.id \
-             ORDER BY c.sort_order ASC, c.id ASC",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            let is_preset_i64: i64 = row.get(2)?;
-            let count_i64: i64 = row.get(3)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                is_preset_i64 != 0,
-                count_i64,
-            ))
-        })
-        .map_err(db_err)?;
-
-    let mut out = Vec::new();
-    for row in rows {
-        let (id, name, is_preset, count_i64) = row.map_err(db_err)?;
-        out.push(CategoryItemDto {
-            id,
-            name,
-            is_preset,
-            tx_count: u64::try_from(count_i64).unwrap_or(0),
-        });
+pub(crate) fn query_budgets_by_ids_or_pools(
+    conn: &Connection,
+    today: LedgerDate,
+    budget_ids: &[String],
+    pool_ids: &[String],
+    include_deleted: bool,
+) -> Result<Vec<BudgetSummaryDto>, CoreError> {
+    let dedup_bids = normalize_selected_ids(budget_ids).ids;
+    let dedup_pids = normalize_selected_ids(pool_ids).ids;
+    if dedup_bids.is_empty() && dedup_pids.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    let raw = fetch_raw_budgets_by_ids_or_pools(conn, &dedup_bids, &dedup_pids, include_deleted)?;
+    let mut dtos = build_budget_summary_dtos(conn, today, raw)?;
+    dtos.sort_by(|a, b| {
+        status_sort_rank(a.status)
+            .cmp(&status_sort_rank(b.status))
+            .then_with(|| a.end_date.cmp(&b.end_date))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(dtos)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn query_budget_options_in_tx(
+    conn: &Connection,
+    today: LedgerDate,
+    keyword: Option<&str>,
+    include_archived: bool,
+    limit: u32,
+    offset: u32,
+    selected_budget_ids: &[String],
+    selected_pool_ids: &[String],
+) -> Result<OptionPageTuple<BudgetSummaryDto>, CoreError> {
+    let clamped_limit = limit.clamp(MIN_PAGE_LIMIT, MAX_PAGE_LIMIT);
+    let today_iso = today.to_iso_string();
+    let trimmed_kw = keyword.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut clauses = vec!["b.status != 'deleted'".to_owned()];
+    let mut where_args: Vec<Value> = Vec::new();
+    if !include_archived {
+        clauses.push("b.status != 'archived' AND b.end_date >= ?".to_owned());
+        where_args.push(Value::Text(today_iso.clone()));
+    }
+    if let Some(kw) = trimmed_kw {
+        clauses.push("b.name LIKE ? ESCAPE '\\'".to_owned());
+        where_args.push(Value::Text(escape_like_pattern(kw)));
+    }
+    let where_sql = clauses.join(" AND ");
+
+    let count_sql = format!("SELECT COUNT(*) FROM budgets b WHERE {where_sql}");
+    let total_count_i64: i64 = conn
+        .prepare_cached(&count_sql)
+        .map_err(db_err)?
+        .query_row(params_from_iter(where_args.iter()), |r| r.get(0))
+        .map_err(db_err)?;
+    let total_count = u64::try_from(total_count_i64).unwrap_or(0);
+    let effective_offset = if total_count == 0 {
+        0
+    } else if u64::from(offset) >= total_count {
+        let last_page = (total_count - 1) / u64::from(clamped_limit);
+        u32::try_from(last_page * u64::from(clamped_limit)).unwrap_or(0)
+    } else {
+        offset
+    };
+
+    let mut list_args: Vec<Value> = where_args;
+    list_args.push(Value::Text(today_iso.clone()));
+    list_args.push(Value::Text(today_iso));
+    list_args.push(Value::Integer(i64::from(clamped_limit)));
+    list_args.push(Value::Integer(i64::from(effective_offset)));
+    let list_sql = format!(
+        "SELECT b.id, b.pool_id, b.name, b.amount_cents, b.start_date, b.end_date, \
+                b.status, b.lifecycle_generation, COALESCE(s.carried_amount_cents, 0) \
+         FROM budgets b \
+         LEFT JOIN budget_settlements s \
+           ON s.budget_id = b.id AND s.lifecycle_generation = b.lifecycle_generation \
+         WHERE {where_sql} \
+         ORDER BY CASE \
+             WHEN b.status = 'archived' OR b.end_date < ? THEN 2 \
+             WHEN b.start_date > ? THEN 1 \
+             ELSE 0 \
+         END ASC, b.end_date ASC, b.id ASC \
+         LIMIT ? OFFSET ?"
+    );
+    let raw_page: Vec<RawBudgetSummaryRow> = {
+        let mut stmt = conn.prepare_cached(&list_sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(list_args.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+    };
+
+    let dedup_bids = normalize_selected_ids(selected_budget_ids).ids;
+    let dedup_pids = normalize_selected_ids(selected_pool_ids).ids;
+    let page_bids: HashSet<&str> = raw_page.iter().map(|r| r.0.as_str()).collect();
+    let page_pids: HashSet<&str> = raw_page.iter().map(|r| r.1.as_str()).collect();
+    let missing_bids: Vec<String> = dedup_bids
+        .iter()
+        .filter(|id| !page_bids.contains(id.as_str()))
+        .cloned()
+        .collect();
+    let missing_pids: Vec<String> = dedup_pids
+        .iter()
+        .filter(|id| !page_pids.contains(id.as_str()))
+        .cloned()
+        .collect();
+
+    let raw_missing = if missing_bids.is_empty() && missing_pids.is_empty() {
+        Vec::new()
+    } else {
+        fetch_raw_budgets_by_ids_or_pools(conn, &missing_bids, &missing_pids, false)?
+    };
+
+    let page_len = raw_page.len();
+    let mut combined = raw_page;
+    combined.extend(raw_missing);
+    let mut built = build_budget_summary_dtos(conn, today, combined)?;
+    let extra_items = built.split_off(page_len);
+    let items = built;
+
+    let want_bids: HashSet<&str> = dedup_bids.iter().map(String::as_str).collect();
+    let want_pids: HashSet<&str> = dedup_pids.iter().map(String::as_str).collect();
+    let mut selected_items: Vec<BudgetSummaryDto> = items
+        .iter()
+        .chain(extra_items.iter())
+        .filter(|b| want_bids.contains(b.id.as_str()) || want_pids.contains(b.pool_id.as_str()))
+        .cloned()
+        .collect();
+    selected_items.sort_by(|a, b| {
+        status_sort_rank(a.status)
+            .cmp(&status_sort_rank(b.status))
+            .then_with(|| a.end_date.cmp(&b.end_date))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let has_more = u64::from(effective_offset).saturating_add(items.len() as u64) < total_count;
+    Ok((
+        total_count,
+        clamped_limit,
+        effective_offset,
+        has_more,
+        items,
+        selected_items,
+    ))
 }
 
 fn query_transaction_count_filtered(
     conn: &Connection,
     filter: &LedgerFilter,
 ) -> Result<u64, CoreError> {
-    let (where_sql, args) = build_tx_where_clause(filter, "", true);
-    let sql = format!("SELECT COUNT(*) FROM transactions WHERE {where_sql}");
+    let (where_sql, args) = build_tx_where_clause(filter, "t", true);
+    let sql = format!("SELECT COUNT(*) FROM transactions t WHERE {where_sql}");
     let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
     let count_i64: i64 = stmt
         .query_row(params_from_iter(args.iter()), |row| row.get(0))
@@ -1643,15 +2629,15 @@ fn query_transactions_filtered(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<TransactionItemDto>, CoreError> {
-    let (where_sql, mut args) = build_tx_where_clause(filter, "", true);
+    let (where_sql, mut args) = build_tx_where_clause(filter, "t", true);
     args.push(Value::Integer(i64::from(limit)));
     args.push(Value::Integer(i64::from(offset)));
     let sql = format!(
-        "SELECT id, type, amount_cents, occurred_at, accounting_date, recorded_at, \
-                category_id, category_name_snapshot, original_expense_id, note \
-         FROM transactions \
+        "SELECT t.id, t.type, t.amount_cents, t.occurred_at, t.accounting_date, t.recorded_at, \
+                t.category_id, t.category_name_snapshot, t.original_expense_id, t.note \
+         FROM transactions t \
          WHERE {where_sql} \
-         ORDER BY accounting_date DESC, recorded_at DESC, id DESC \
+         ORDER BY t.accounting_date DESC, t.recorded_at DESC, t.id DESC \
          LIMIT ? OFFSET ?"
     );
 
@@ -1768,7 +2754,7 @@ fn map_tx_row(
     ))
 }
 
-fn placeholders(count: usize) -> String {
+pub(crate) fn placeholders(count: usize) -> String {
     let mut s = String::with_capacity(count * 2);
     for i in 0..count {
         if i > 0 {
@@ -1788,7 +2774,8 @@ fn batch_query_expense_links(
         return Ok(map);
     }
     let sql = format!(
-        "SELECT l.expense_id, l.budget_id, COALESCE(b.name, l.budget_id), l.deducted_amount_cents \
+        "SELECT l.expense_id, l.budget_id, COALESCE(b.name, l.budget_id), l.deducted_amount_cents, \
+                CASE WHEN b.status IS NULL OR b.status = 'deleted' THEN 1 ELSE 0 END AS is_deleted \
          FROM expense_budget_links l \
          LEFT JOIN budgets b ON b.id = l.budget_id \
          WHERE l.expense_id IN ({}) \
@@ -1798,12 +2785,14 @@ fn batch_query_expense_links(
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
     let rows = stmt
         .query_map(params_from_iter(expense_ids.iter()), |row| {
+            let is_del: i64 = row.get(4)?;
             Ok((
                 row.get::<_, String>(0)?,
                 LinkedBudgetTagDto {
                     budget_id: row.get(1)?,
                     budget_name: row.get(2)?,
                     deducted_amount_cents: row.get(3)?,
+                    is_deleted: is_del != 0,
                 },
             ))
         })
@@ -2161,37 +3150,125 @@ fn query_all_pool_names(conn: &Connection) -> Result<HashMap<String, String>, Co
     Ok(map)
 }
 
-fn query_pool_deficits(conn: &Connection) -> Result<HashMap<String, i64>, CoreError> {
-    let mut stmt = conn
-        .prepare_cached(
+type RawPoolRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn batch_query_pool_names(
+    conn: &Connection,
+    pool_ids: &[String],
+) -> Result<HashMap<String, String>, CoreError> {
+    let mut map = HashMap::new();
+    if pool_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT p.id, \
+                    CASE p.kind \
+                        WHEN 'savings' THEN '储蓄资金池' \
+                        WHEN 'unallocated' THEN '未分配资金池' \
+                        ELSE COALESCE(b.name, p.id) \
+                    END \
+             FROM pools p \
+             LEFT JOIN budgets b ON b.id = p.budget_id \
+             WHERE p.id IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (id, name) = row.map_err(db_err)?;
+            map.insert(id, name);
+        }
+    }
+    Ok(map)
+}
+
+fn batch_query_blocked_budget_pools(
+    conn: &Connection,
+    today_s: &str,
+    pool_ids: &[String],
+) -> Result<HashSet<String>, CoreError> {
+    let mut blocked = HashSet::new();
+    if pool_ids.is_empty() {
+        return Ok(blocked);
+    }
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT p.id FROM pools p \
+             JOIN budgets b ON b.id = p.budget_id \
+             WHERE p.id IN ({}) \
+               AND (b.status IN ('deleted', 'archived') OR b.end_date < ?)",
+            placeholders(chunk.len())
+        );
+        let mut args: Vec<Value> = chunk.iter().cloned().map(Value::Text).collect();
+        args.push(Value::Text(today_s.to_owned()));
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(args.iter()), |row| row.get::<_, String>(0))
+            .map_err(db_err)?;
+        for row in rows {
+            blocked.insert(row.map_err(db_err)?);
+        }
+    }
+    Ok(blocked)
+}
+
+fn batch_query_pool_deficits(
+    conn: &Connection,
+    pool_ids: &[String],
+) -> Result<HashMap<String, i64>, CoreError> {
+    let mut map = HashMap::new();
+    if pool_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
             "SELECT pool_id, \
                     COALESCE(SUM(CASE kind \
                         WHEN 'deficit' THEN amount_cents \
                         WHEN 'compensate' THEN -amount_cents \
                         ELSE 0 END), 0) \
              FROM lot_movements \
-             WHERE kind IN ('deficit', 'compensate') \
+             WHERE kind IN ('deficit', 'compensate') AND pool_id IN ({}) \
              GROUP BY pool_id",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(db_err)?;
-    let mut map = HashMap::new();
-    for row in rows {
-        let (pool_id, deficit) = row.map_err(db_err)?;
-        map.insert(pool_id, deficit);
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (pool_id, deficit) = row.map_err(db_err)?;
+            map.insert(pool_id, deficit);
+        }
     }
     Ok(map)
 }
 
-fn query_pool_active_lot_stats(
+fn batch_query_pool_active_lot_stats(
     conn: &Connection,
+    pool_ids: &[String],
 ) -> Result<HashMap<String, (i64, u64)>, CoreError> {
-    let mut stmt = conn
-        .prepare_cached(
+    let mut map = HashMap::new();
+    if pool_ids.is_empty() {
+        return Ok(map);
+    }
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
             "SELECT pool_id, COALESCE(SUM(rem), 0), COUNT(*) \
              FROM ( \
                  SELECT l.pool_id AS pool_id, \
@@ -2204,71 +3281,47 @@ fn query_pool_active_lot_stats(
                             ELSE 0 END), 0) AS rem \
                  FROM fund_lots l \
                  LEFT JOIN lot_movements m ON m.lot_id = l.id \
+                 WHERE l.pool_id IN ({}) \
                  GROUP BY l.id, l.pool_id \
                  HAVING rem > 0 \
              ) \
              GROUP BY pool_id",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(db_err)?;
-    let mut map = HashMap::new();
-    for row in rows {
-        let (pool_id, avail, cnt) = row.map_err(db_err)?;
-        map.insert(pool_id, (avail, u64::try_from(cnt).unwrap_or(0)));
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (pool_id, avail, cnt) = row.map_err(db_err)?;
+            map.insert(pool_id, (avail, u64::try_from(cnt).unwrap_or(0)));
+        }
     }
     Ok(map)
 }
 
-fn query_active_pool_summaries(
+fn build_pool_summary_dtos(
     conn: &Connection,
     today: LedgerDate,
-    pool_balances: &HashMap<String, i64>,
-    pool_deficits: &HashMap<String, i64>,
-    pool_lot_stats: &HashMap<String, (i64, u64)>,
+    raw_rows: Vec<RawPoolRow>,
 ) -> Result<Vec<PoolSummaryDto>, CoreError> {
+    if raw_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pool_ids: Vec<String> = raw_rows.iter().map(|r| r.0.clone()).collect();
+    let pool_balances = batch_query_pool_balances(conn, &pool_ids)?;
+    let pool_deficits = batch_query_pool_deficits(conn, &pool_ids)?;
+    let pool_lot_stats = batch_query_pool_active_lot_stats(conn, &pool_ids)?;
     let today_s = today.to_iso_string();
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT p.id, p.kind, p.budget_id, \
-                    CASE p.kind \
-                        WHEN 'savings' THEN '储蓄资金池' \
-                        WHEN 'unallocated' THEN '未分配资金池' \
-                        ELSE COALESCE(b.name, p.id) \
-                    END AS display_name, \
-                    b.status, b.start_date, b.end_date \
-             FROM pools p \
-             LEFT JOIN budgets b ON b.id = p.budget_id \
-             WHERE p.kind IN ('savings', 'unallocated') OR b.status != 'deleted' \
-             ORDER BY CASE p.kind \
-                        WHEN 'savings' THEN 0 \
-                        WHEN 'unallocated' THEN 1 \
-                        ELSE 2 END, display_name ASC, b.start_date ASC, p.id ASC",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-            ))
-        })
-        .map_err(db_err)?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (id, kind, budget_id, base_name, b_status, b_start, b_end) = row.map_err(db_err)?;
+
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for (id, kind, budget_id, base_name, b_status, b_start, b_end) in raw_rows {
         let is_archived = if kind == "budget" {
             b_status.as_deref() == Some("archived")
                 || b_end.as_deref().is_some_and(|e| today_s.as_str() > e)
@@ -2300,6 +3353,195 @@ fn query_active_pool_summaries(
         });
     }
     Ok(out)
+}
+
+fn fetch_raw_pools_by_ids(
+    conn: &Connection,
+    pool_ids: &[String],
+) -> Result<Vec<RawPoolRow>, CoreError> {
+    let mut rows_out: Vec<RawPoolRow> = Vec::new();
+    if pool_ids.is_empty() {
+        return Ok(rows_out);
+    }
+    for chunk in pool_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT p.id, p.kind, p.budget_id, \
+                    CASE p.kind \
+                        WHEN 'savings' THEN '储蓄资金池' \
+                        WHEN 'unallocated' THEN '未分配资金池' \
+                        ELSE COALESCE(b.name, p.id) \
+                    END AS display_name, \
+                    b.status, b.start_date, b.end_date \
+             FROM pools p \
+             LEFT JOIN budgets b ON b.id = p.budget_id \
+             WHERE p.id IN ({}) \
+               AND (p.kind IN ('savings', 'unallocated') OR b.status != 'deleted') \
+             ORDER BY CASE p.kind \
+                        WHEN 'savings' THEN 0 \
+                        WHEN 'unallocated' THEN 1 \
+                        ELSE 2 END, display_name ASC, b.start_date ASC, p.id ASC",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            rows_out.push(row.map_err(db_err)?);
+        }
+    }
+    Ok(rows_out)
+}
+
+fn query_pool_summaries_by_ids_in_tx(
+    conn: &Connection,
+    today: LedgerDate,
+    pool_ids: &[String],
+) -> Result<Vec<PoolSummaryDto>, CoreError> {
+    let raw = fetch_raw_pools_by_ids(conn, pool_ids)?;
+    let mut dtos = build_pool_summary_dtos(conn, today, raw)?;
+    dtos.sort_by_key(|p| match p.kind.as_str() {
+        "savings" => 0_u8,
+        "unallocated" => 1_u8,
+        _ => 2_u8,
+    });
+    Ok(dtos)
+}
+
+fn query_pool_summaries_page_in_tx(
+    conn: &Connection,
+    today: LedgerDate,
+    keyword: Option<&str>,
+    include_archived: bool,
+    limit: u32,
+    offset: u32,
+    selected_pool_ids: &[String],
+) -> Result<OptionPageTuple<PoolSummaryDto>, CoreError> {
+    let clamped_limit = limit.clamp(MIN_PAGE_LIMIT, MAX_PAGE_LIMIT);
+    let today_s = today.to_iso_string();
+    let trimmed_kw = keyword.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut clauses =
+        vec!["(p.kind IN ('savings', 'unallocated') OR b.status != 'deleted')".to_owned()];
+    let mut where_args: Vec<Value> = Vec::new();
+    if !include_archived {
+        clauses.push(
+            "(p.kind IN ('savings', 'unallocated') OR (b.status != 'archived' AND b.end_date >= ?))"
+                .to_owned(),
+        );
+        where_args.push(Value::Text(today_s.clone()));
+    }
+    if let Some(kw) = trimmed_kw {
+        clauses.push(
+            "(CASE p.kind \
+                WHEN 'savings' THEN '储蓄资金池' \
+                WHEN 'unallocated' THEN '未分配资金池' \
+                ELSE COALESCE(b.name, p.id) \
+              END) LIKE ? ESCAPE '\\'"
+                .to_owned(),
+        );
+        where_args.push(Value::Text(escape_like_pattern(kw)));
+    }
+    let where_sql = clauses.join(" AND ");
+
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM pools p LEFT JOIN budgets b ON b.id = p.budget_id WHERE {where_sql}"
+    );
+    let total_count_i64: i64 = conn
+        .prepare_cached(&count_sql)
+        .map_err(db_err)?
+        .query_row(params_from_iter(where_args.iter()), |r| r.get(0))
+        .map_err(db_err)?;
+    let total_count = u64::try_from(total_count_i64).unwrap_or(0);
+    let effective_offset = if total_count == 0 {
+        0
+    } else if u64::from(offset) >= total_count {
+        let last_page = (total_count - 1) / u64::from(clamped_limit);
+        u32::try_from(last_page * u64::from(clamped_limit)).unwrap_or(0)
+    } else {
+        offset
+    };
+
+    let mut list_args = where_args;
+    list_args.push(Value::Integer(i64::from(clamped_limit)));
+    list_args.push(Value::Integer(i64::from(effective_offset)));
+    let list_sql = format!(
+        "SELECT p.id, p.kind, p.budget_id, \
+                CASE p.kind \
+                    WHEN 'savings' THEN '储蓄资金池' \
+                    WHEN 'unallocated' THEN '未分配资金池' \
+                    ELSE COALESCE(b.name, p.id) \
+                END AS display_name, \
+                b.status, b.start_date, b.end_date \
+         FROM pools p \
+         LEFT JOIN budgets b ON b.id = p.budget_id \
+         WHERE {where_sql} \
+         ORDER BY CASE p.kind \
+                    WHEN 'savings' THEN 0 \
+                    WHEN 'unallocated' THEN 1 \
+                    ELSE 2 END, display_name ASC, b.start_date ASC, p.id ASC \
+         LIMIT ? OFFSET ?"
+    );
+    let raw_page: Vec<RawPoolRow> = {
+        let mut stmt = conn.prepare_cached(&list_sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(list_args.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+    };
+
+    let dedup_sel = normalize_selected_ids(selected_pool_ids).ids;
+    let page_id_set: HashSet<&str> = raw_page.iter().map(|r| r.0.as_str()).collect();
+    let missing_sel: Vec<String> = dedup_sel
+        .iter()
+        .filter(|id| !page_id_set.contains(id.as_str()))
+        .cloned()
+        .collect();
+    let raw_missing = fetch_raw_pools_by_ids(conn, &missing_sel)?;
+
+    let page_len = raw_page.len();
+    let mut combined = raw_page;
+    combined.extend(raw_missing);
+    let mut built = build_pool_summary_dtos(conn, today, combined)?;
+    let extra_items = built.split_off(page_len);
+    let items = built;
+
+    let want: HashSet<&str> = dedup_sel.iter().map(String::as_str).collect();
+    let selected_items: Vec<PoolSummaryDto> = items
+        .iter()
+        .chain(extra_items.iter())
+        .filter(|p| want.contains(p.id.as_str()))
+        .cloned()
+        .collect();
+    let has_more = u64::from(effective_offset).saturating_add(items.len() as u64) < total_count;
+    Ok((
+        total_count,
+        clamped_limit,
+        effective_offset,
+        has_more,
+        items,
+        selected_items,
+    ))
 }
 
 fn query_active_fund_lots(conn: &Connection, limit: u32) -> Result<Vec<FundLotViewDto>, CoreError> {
@@ -2360,7 +3602,7 @@ fn query_recent_transfers(
             .prepare_cached(
                 "SELECT id, command_kind, created_at \
                  FROM operations \
-                 WHERE command_kind IN ('transfer_funds', 'recover_funds', 'archive_budget', 'extend_budget') \
+                 WHERE command_kind IN ('transfer_funds', 'recover_funds', 'archive_budget', 'extend_budget', 'soft_delete_budget', 'purge_trash_group') \
                  ORDER BY result_revision DESC, created_at DESC, id DESC \
                  LIMIT ?1",
             )
@@ -2380,20 +3622,18 @@ fn query_recent_transfers(
     let mut postings_by_op = batch_query_postings_by_ops(conn, &op_ids)?;
 
     let today_s = today.to_iso_string();
-    let blocked_budget_pools: HashSet<String> = {
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT p.id FROM pools p \
-                 JOIN budgets b ON b.id = p.budget_id \
-                 WHERE b.status IN ('deleted', 'archived') OR b.end_date < ?1",
-            )
-            .map_err(db_err)?;
-        let rows = stmt
-            .query_map(params![today_s], |row| row.get::<_, String>(0))
-            .map_err(db_err)?;
-        rows.collect::<Result<HashSet<_>, _>>().map_err(db_err)?
-    };
-    let pool_names = query_all_pool_names(conn)?;
+    let mut seen_pids: HashSet<String> = HashSet::new();
+    let mut referenced_pool_ids: Vec<String> = Vec::new();
+    for posts in postings_by_op.values() {
+        for (pid, _) in posts {
+            if seen_pids.insert(pid.clone()) {
+                referenced_pool_ids.push(pid.clone());
+            }
+        }
+    }
+    let blocked_budget_pools =
+        batch_query_blocked_budget_pools(conn, &today_s, &referenced_pool_ids)?;
+    let pool_names = batch_query_pool_names(conn, &referenced_pool_ids)?;
     let name_of = |pid: &str| -> String {
         pool_names
             .get(pid)

@@ -240,6 +240,16 @@ CREATE INDEX IF NOT EXISTS idx_budget_changes_budget_op
     ON budget_changes(budget_id, operation_id);
 CREATE INDEX IF NOT EXISTS idx_postings_pool_created
     ON postings(pool_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_budgets_active_end
+    ON budgets(status, start_date, end_date, id) WHERE status != 'deleted';
+CREATE INDEX IF NOT EXISTS idx_categories_active_order
+    ON categories(sort_order ASC, id ASC) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_recurring_rules_order
+    ON recurring_rules(created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_recurring_occurrences_status_rule
+    ON recurring_occurrences(status, rule_id);
+CREATE INDEX IF NOT EXISTS idx_recurring_occurrences_key_status
+    ON recurring_occurrences(occurrence_key, status);
 "#;
 
 /// W28: Required columns for all 17 Windows v5 tables. Older schemas missing core columns
@@ -416,25 +426,31 @@ pub const REQUIRED_V5_COLUMNS: &[(&str, &[&str])] = &[
 pub struct LedgerSchema;
 
 impl LedgerSchema {
-    pub fn migrate(db: &mut SqlCipherDatabase, now: i64) -> Result<(), DataError> {
+    /// Initializes a brand-new empty encrypted database at `SCHEMA_VERSION`.
+    /// Rejects non-empty databases whose `user_version` is still `0` (H2).
+    pub fn initialize_new(db: &mut SqlCipherDatabase, now: i64) -> Result<(), DataError> {
         let current_version = db.user_version()?;
-        if current_version > SCHEMA_VERSION {
-            return Err(DataError::Core(CoreError::coded(
-                ErrorCode::BackupIncompatible,
-                format!(
-                    "database schema version {current_version} is newer than supported {SCHEMA_VERSION}"
-                ),
+        if current_version != 0 {
+            return Err(DataError::Core(CoreError::validation(
+                abacus_core::codes::CORRUPT_DATABASE,
+                format!("cannot initialize database with existing user_version {current_version}"),
             )));
         }
 
         let tx = db.begin_immediate()?;
-        tx.execute_batch(SCHEMA_V5_DDL)?;
-
-        // W28: Upgrade known additive columns on pre-v5 tables before verifying completeness.
-        if current_version > 0 && current_version < SCHEMA_VERSION {
-            upgrade_known_additive_columns(&tx)?;
+        let existing_tables: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |r| r.get(0),
+        )?;
+        if existing_tables > 0 {
+            return Err(DataError::Core(CoreError::validation(
+                abacus_core::codes::CORRUPT_DATABASE,
+                "数据库版本号为 0 但已存在数据表，疑似损坏，已拒绝作为新账本初始化",
+            )));
         }
 
+        tx.execute_batch(SCHEMA_V5_DDL)?;
         verify_required_v5_columns(&tx)?;
 
         {
@@ -453,7 +469,7 @@ impl LedgerSchema {
             stmt.execute(params![UNALLOCATED_POOL_ID, "unallocated"])?;
         }
 
-        if current_version == 0 {
+        {
             let mut stmt = tx.prepare_cached(
                 "INSERT OR IGNORE INTO categories (id, name, is_preset, sort_order, created_at, deleted_at) \
                  VALUES (?1, ?2, 1, ?3, ?4, NULL)",
@@ -467,7 +483,77 @@ impl LedgerSchema {
             }
         }
 
-        if current_version > 0 && current_version < SCHEMA_VERSION {
+        let meta_ver: i32 = tx
+            .query_row(
+                "SELECT schema_version FROM ledger_meta WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| {
+                DataError::Core(CoreError::validation(
+                    abacus_core::codes::SCHEMA_MIGRATION_FAILED,
+                    "ledger_meta row missing after initialization",
+                ))
+            })?;
+        if meta_ver != SCHEMA_VERSION {
+            return Err(DataError::Core(CoreError::validation(
+                abacus_core::codes::SCHEMA_MIGRATION_FAILED,
+                format!("ledger_meta.schema_version is {meta_ver}, expected {SCHEMA_VERSION}"),
+            )));
+        }
+
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Upgrades or verifies an already-initialized database (`1 <= user_version <= SCHEMA_VERSION`).
+    /// Never initializes a `user_version == 0` database or an empty shell database (H2).
+    pub fn upgrade_existing(db: &mut SqlCipherDatabase, now: i64) -> Result<(), DataError> {
+        let current_version = db.user_version()?;
+        if current_version <= 0 {
+            return Err(DataError::Core(CoreError::validation(
+                abacus_core::codes::CORRUPT_DATABASE,
+                "已初始化账本的数据库版本为 0，已拒绝将其作为新账本初始化",
+            )));
+        }
+        if current_version > SCHEMA_VERSION {
+            return Err(DataError::Core(CoreError::coded(
+                ErrorCode::BackupIncompatible,
+                format!(
+                    "database schema version {current_version} is newer than supported {SCHEMA_VERSION}"
+                ),
+            )));
+        }
+
+        let tx = db.begin_immediate()?;
+        for core_table in ["ledger_meta", "transactions", "budgets", "pools"] {
+            if table_columns(&tx, core_table)?.is_empty() {
+                return Err(DataError::Core(CoreError::validation(
+                    abacus_core::codes::SCHEMA_MIGRATION_FAILED,
+                    format!("required existing table '{core_table}' is missing"),
+                )));
+            }
+        }
+
+        tx.execute_batch(SCHEMA_V5_DDL)?;
+
+        // W28: Upgrade known additive columns on pre-v5 tables before verifying completeness.
+        if current_version < SCHEMA_VERSION {
+            upgrade_known_additive_columns(&tx)?;
+        }
+
+        verify_required_v5_columns(&tx)?;
+
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO pools (id, kind, budget_id) VALUES (?1, ?2, NULL)",
+            )?;
+            stmt.execute(params![SAVINGS_POOL_ID, "savings"])?;
+            stmt.execute(params![UNALLOCATED_POOL_ID, "unallocated"])?;
+        }
+
+        if current_version < SCHEMA_VERSION {
             {
                 let mut stmt = tx.prepare_cached(
                     "UPDATE ledger_meta SET schema_version = ?1, updated_at = ?2 \
@@ -500,6 +586,14 @@ impl LedgerSchema {
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn migrate(db: &mut SqlCipherDatabase, now: i64) -> Result<(), DataError> {
+        if db.user_version()? == 0 {
+            Self::initialize_new(db, now)
+        } else {
+            Self::upgrade_existing(db, now)
+        }
     }
 
     pub fn verify_v5_columns(conn: &rusqlite::Connection) -> Result<(), DataError> {

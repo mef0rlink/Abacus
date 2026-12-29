@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use abacus_core::domain::{
-    BudgetChange, BudgetStatus, IncomeAllocation, LedgerDate, LedgerInvariants, LotMovement,
-    LotMovementKind, TransactionKind, TrashMemberKind, TrashMemberRef,
+    BudgetChange, BudgetStatus, DateRange, IncomeAllocation, LedgerDate, LedgerInvariants,
+    LotMovement, LotMovementKind, Money, TransactionKind, TrashMemberKind, TrashMemberRef,
 };
 use abacus_core::{codes, CoreError, ErrorCode};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -253,6 +253,10 @@ struct WindowsBackupMeta {
     income_allocations: Vec<IncomeAllocation>,
     lot_movements: Vec<LotMovement>,
     operations_raw: Vec<RawOperationRow>,
+    #[serde(default)]
+    recurring_rule_timestamps: BTreeMap<String, (i64, i64)>,
+    #[serde(default)]
+    recurring_occurrence_created_at: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -586,6 +590,14 @@ pub fn export_windows_to_grdb_encrypted(
             posting_tx_ids.insert(p.id.clone(), tid.clone());
         }
     }
+    let mut recurring_rule_timestamps = BTreeMap::new();
+    for (id, _, _, _, created_at, updated_at) in &recurring_rules_raw {
+        recurring_rule_timestamps.insert(id.clone(), (*created_at, *updated_at));
+    }
+    let mut recurring_occurrence_created_at = BTreeMap::new();
+    for (id, _, _, _, _, created_at) in &recurring_occ_raw {
+        recurring_occurrence_created_at.insert(id.clone(), *created_at);
+    }
     let win_meta = WindowsBackupMeta {
         version: 1,
         meta_created_at,
@@ -601,6 +613,8 @@ pub fn export_windows_to_grdb_encrypted(
         income_allocations: snapshot.income_allocations.clone(),
         lot_movements: snapshot.lot_movements.clone(),
         operations_raw: operations_raw.clone(),
+        recurring_rule_timestamps,
+        recurring_occurrence_created_at,
     };
     let win_meta_json = serde_json::to_string(&win_meta)
         .map_err(|e| DataError::Crypto(format!("serialize windows backup meta failed: {e}")))?;
@@ -986,6 +1000,766 @@ pub fn export_windows_to_grdb_encrypted(
     Ok(summary)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrdbImportReport {
+    pub summary: abacus_core::application::BackupSummary,
+    pub import_warnings: Vec<String>,
+}
+
+type GrdbBudgetChangeRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<String>,
+);
+type GrdbPostingRow = (
+    String,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    String,
+    Option<String>,
+);
+type GrdbLinkRow = (String, String, i64, String);
+
+#[derive(Debug, Default)]
+struct ParsedBudgetSnapshot {
+    name: Option<String>,
+    amount_cents: Option<i128>,
+    amount_delta: Option<i128>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+}
+
+fn json_value_to_i128(v: &serde_json::Value) -> Option<i128> {
+    if let Some(i) = v.as_i64() {
+        Some(i128::from(i))
+    } else if let Some(u) = v.as_u64() {
+        Some(i128::from(u))
+    } else if let Some(s) = v.as_str() {
+        s.trim().parse::<i128>().ok()
+    } else {
+        None
+    }
+}
+
+fn parse_budget_snapshot_json(raw: Option<&str>) -> Result<ParsedBudgetSnapshot, ()> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(ParsedBudgetSnapshot::default());
+    };
+    let val: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
+    let Some(obj) = val.as_object() else {
+        return Err(());
+    };
+    let name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let amount_cents = [
+        "amountCents",
+        "amount_cents",
+        "quotaCents",
+        "quota_cents",
+        "targetAmountCents",
+        "target_amount_cents",
+        "amount",
+    ]
+    .iter()
+    .find_map(|k| obj.get(*k).and_then(json_value_to_i128));
+    let amount_delta = ["amountDelta", "amount_delta", "deltaCents", "delta_cents"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(json_value_to_i128));
+    let start_date = ["startDate", "start_date"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let end_date = ["endDate", "end_date"]
+        .iter()
+        .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(ParsedBudgetSnapshot {
+        name,
+        amount_cents,
+        amount_delta,
+        start_date,
+        end_date,
+    })
+}
+
+fn normalize_command_kind(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| *c != '_' && *c != '-' && !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpPoolRole {
+    QuotaCreate,
+    QuotaModify,
+    NonQuota,
+    Unknown,
+}
+
+fn classify_op_for_budget_pool(
+    op_id: &str,
+    command_kind: Option<&str>,
+    has_settlement_id: bool,
+    tx_op_ids: &HashSet<&str>,
+    settlement_op_ids: &HashSet<&str>,
+    transfer_or_tx_movement_ops: &HashSet<(&str, &str)>,
+    pool_id: &str,
+) -> OpPoolRole {
+    if has_settlement_id
+        || tx_op_ids.contains(op_id)
+        || settlement_op_ids.contains(op_id)
+        || transfer_or_tx_movement_ops.contains(&(op_id, pool_id))
+    {
+        return OpPoolRole::NonQuota;
+    }
+    let Some(raw_kind) = command_kind else {
+        return OpPoolRole::Unknown;
+    };
+    let norm = normalize_command_kind(raw_kind);
+    if norm.contains("expense")
+        || norm.contains("refund")
+        || norm.contains("income")
+        || norm.contains("recurring")
+        || norm.contains("transfer")
+        || norm.contains("recover")
+        || norm.contains("settle")
+        || norm.contains("archive")
+        || norm.contains("extend")
+        || norm.contains("delete")
+        || norm.contains("restore")
+        || norm.contains("purge")
+        || norm.contains("attach")
+    {
+        return OpPoolRole::NonQuota;
+    }
+    if matches!(norm.as_str(), "createbudget" | "budgetcreate") {
+        OpPoolRole::QuotaCreate
+    } else if matches!(
+        norm.as_str(),
+        "updatebudget"
+            | "adjustbudget"
+            | "editbudget"
+            | "modifybudget"
+            | "budgetupdate"
+            | "budgetadjust"
+    ) {
+        OpPoolRole::QuotaModify
+    } else {
+        OpPoolRole::Unknown
+    }
+}
+
+struct ReconstructedBudgetData {
+    amounts: HashMap<String, i64>,
+    changes: Vec<BudgetChange>,
+    import_warnings: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconstruct_grdb_budgets_and_changes(
+    budgets_raw: &[GrdbBudgetRow],
+    ops_raw: &[GrdbOpRow],
+    links_raw: &[GrdbLinkRow],
+    postings_raw: &[GrdbPostingRow],
+    movements_raw: &[GrdbMovementRow],
+    settlements_raw: &[(String, String, i64, i64, i64, String, i64)],
+    budget_changes_raw: &[GrdbBudgetChangeRow],
+    tx_for_op: &HashMap<String, String>,
+) -> ReconstructedBudgetData {
+    let mut op_kind_by_id: HashMap<&str, &str> = HashMap::with_capacity(ops_raw.len());
+    let mut valid_op_ids: HashSet<&str> = HashSet::with_capacity(ops_raw.len());
+    for (op_id, _, cmd_kind, ..) in ops_raw {
+        op_kind_by_id.insert(op_id.as_str(), cmd_kind.as_str());
+        valid_op_ids.insert(op_id.as_str());
+    }
+
+    let mut tx_op_ids: HashSet<&str> = HashSet::new();
+    for op_id in tx_for_op.keys() {
+        tx_op_ids.insert(op_id.as_str());
+    }
+    for (_, _, _, op_id) in links_raw {
+        tx_op_ids.insert(op_id.as_str());
+    }
+
+    let mut settlement_op_ids: HashSet<&str> = HashSet::new();
+    for (_, _, _, _, _, op_id, _) in settlements_raw {
+        settlement_op_ids.insert(op_id.as_str());
+    }
+
+    let mut transfer_or_tx_movement_ops: HashSet<(&str, &str)> = HashSet::new();
+    for (_, _, pool_id, op_id, kind_s, _, _, _) in movements_raw {
+        if matches!(
+            kind_s.as_str(),
+            "transferIn" | "transferOut" | "consume" | "release"
+        ) {
+            transfer_or_tx_movement_ops.insert((op_id.as_str(), pool_id.as_str()));
+        }
+    }
+
+    let mut postings_by_pool: HashMap<&str, Vec<&GrdbPostingRow>> = HashMap::new();
+    let mut posting_delta_by_pool_op: HashMap<(&str, &str), i128> = HashMap::new();
+    for p in postings_raw {
+        postings_by_pool.entry(p.2.as_str()).or_default().push(p);
+        let entry = posting_delta_by_pool_op
+            .entry((p.2.as_str(), p.1.as_str()))
+            .or_insert(0);
+        *entry = entry.saturating_add(i128::from(p.3));
+    }
+
+    let mut changes_by_budget: HashMap<&str, Vec<&GrdbBudgetChangeRow>> = HashMap::new();
+    for ch in budget_changes_raw {
+        changes_by_budget.entry(ch.1.as_str()).or_default().push(ch);
+    }
+
+    let max_business = i128::from(Money::MAX_BUSINESS_AMOUNT.cents());
+    let mut amounts: HashMap<String, i64> = HashMap::with_capacity(budgets_raw.len());
+    let mut changes: Vec<BudgetChange> = Vec::new();
+    let mut seen_change_ids: HashSet<String> = HashSet::new();
+    let mut import_warnings: Vec<String> = Vec::new();
+
+    for (bid, bname, pool_id, start_s, end_s, _, _, _, _) in budgets_raw {
+        let fallback_range = LedgerDate::parse(start_s)
+            .ok()
+            .zip(LedgerDate::parse(end_s).ok())
+            .and_then(|(s, e)| DateRange::new(s, e).ok())
+            .unwrap_or_else(|| {
+                let d = LedgerDate::new(1970, 1, 1).expect("epoch date valid");
+                DateRange::new(d, d).expect("epoch range valid")
+            });
+
+        let pool_postings = postings_by_pool
+            .get(pool_id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        // Classify postings for this budget pool.
+        let mut quota_posting_sum: i128 = 0;
+        let mut quota_posting_ops: HashSet<&str> = HashSet::new();
+        let mut quota_create_sum: i128 = 0;
+        let mut unknown_posting_sum: i128 = 0;
+        let mut saw_unknown_op = false;
+
+        for (_, op_id, _, delta, _, _, settle_id) in pool_postings {
+            let role = classify_op_for_budget_pool(
+                op_id.as_str(),
+                op_kind_by_id.get(op_id.as_str()).copied(),
+                settle_id.is_some(),
+                &tx_op_ids,
+                &settlement_op_ids,
+                &transfer_or_tx_movement_ops,
+                pool_id.as_str(),
+            );
+            match role {
+                OpPoolRole::QuotaCreate => {
+                    quota_posting_sum = quota_posting_sum.saturating_add(i128::from(*delta));
+                    quota_create_sum = quota_create_sum.saturating_add(i128::from(*delta));
+                    quota_posting_ops.insert(op_id.as_str());
+                }
+                OpPoolRole::QuotaModify => {
+                    quota_posting_sum = quota_posting_sum.saturating_add(i128::from(*delta));
+                    quota_posting_ops.insert(op_id.as_str());
+                }
+                OpPoolRole::NonQuota => {}
+                OpPoolRole::Unknown => {
+                    saw_unknown_op = true;
+                    unknown_posting_sum = unknown_posting_sum.saturating_add(i128::from(*delta));
+                }
+            }
+        }
+
+        let b_changes = changes_by_budget
+            .get(bid.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        let mut running_amount: Option<i128> = None;
+        let mut running_name = bname.clone();
+        let mut running_range = fallback_range;
+        let mut covered_quota_ops: HashSet<&str> = HashSet::new();
+        let mut omitted_creation_count: usize = 0;
+        let mut unconvertible_change_count: usize = 0;
+        let mut inferred_field_count: usize = 0;
+
+        for (cid, _, before_raw, after_raw, note_raw, changed_at, op_id_opt) in b_changes {
+            let before = match parse_budget_snapshot_json(before_raw.as_deref()) {
+                Ok(b) => b,
+                Err(()) => {
+                    unconvertible_change_count += 1;
+                    continue;
+                }
+            };
+            let after = match parse_budget_snapshot_json(after_raw.as_deref()) {
+                Ok(a) => a,
+                Err(()) => {
+                    unconvertible_change_count += 1;
+                    continue;
+                }
+            };
+            let op_role = op_id_opt
+                .as_deref()
+                .and_then(|oid| op_kind_by_id.get(oid).copied())
+                .map(|kind| {
+                    let norm = normalize_command_kind(kind);
+                    if matches!(norm.as_str(), "createbudget" | "budgetcreate") {
+                        OpPoolRole::QuotaCreate
+                    } else {
+                        OpPoolRole::QuotaModify
+                    }
+                });
+            let before_is_empty = before_raw
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|s| s.is_empty());
+            let note_is_create = note_raw
+                .as_deref()
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case("create"));
+            let is_creation_row = op_role == Some(OpPoolRole::QuotaCreate)
+                || note_is_create
+                || (before_is_empty
+                    && running_amount.is_none()
+                    && op_role != Some(OpPoolRole::QuotaModify));
+
+            if is_creation_row {
+                if let Some(oid) = op_id_opt.as_deref() {
+                    covered_quota_ops.insert(oid);
+                }
+                let op_posting_delta = op_id_opt.as_deref().and_then(|oid| {
+                    posting_delta_by_pool_op
+                        .get(&(pool_id.as_str(), oid))
+                        .copied()
+                });
+                let created_amt = after
+                    .amount_cents
+                    .or(after.amount_delta)
+                    .or(op_posting_delta);
+                if let Some(a) = created_amt {
+                    if a > 0 && a <= max_business {
+                        running_amount = Some(a);
+                    }
+                }
+                if let Some(n) = after.name {
+                    running_name = n;
+                }
+                if after.start_date.is_some() || after.end_date.is_some() {
+                    let s = after
+                        .start_date
+                        .as_deref()
+                        .and_then(|x| LedgerDate::parse(x).ok())
+                        .unwrap_or_else(|| running_range.start());
+                    let e = after
+                        .end_date
+                        .as_deref()
+                        .and_then(|x| LedgerDate::parse(x).ok())
+                        .unwrap_or_else(|| running_range.end_inclusive());
+                    if let Ok(r) = DateRange::new(s, e) {
+                        running_range = r;
+                    }
+                }
+                omitted_creation_count += 1;
+                continue;
+            }
+
+            // Modification row: requires valid operation_id and positive old/new amounts.
+            let Some(op_id) = op_id_opt.as_deref().filter(|id| valid_op_ids.contains(id)) else {
+                unconvertible_change_count += 1;
+                continue;
+            };
+            let op_posting_delta = posting_delta_by_pool_op
+                .get(&(pool_id.as_str(), op_id))
+                .copied();
+            let old_amt = before.amount_cents.or(running_amount).or(
+                if quota_create_sum > 0 && quota_create_sum <= max_business {
+                    Some(quota_create_sum)
+                } else {
+                    None
+                },
+            );
+            let Some(old_amt_v) = old_amt else {
+                unconvertible_change_count += 1;
+                continue;
+            };
+            let new_amt_v = after
+                .amount_cents
+                .or_else(|| after.amount_delta.map(|d| old_amt_v.saturating_add(d)))
+                .or_else(|| {
+                    if matches!(
+                        classify_op_for_budget_pool(
+                            op_id,
+                            op_kind_by_id.get(op_id).copied(),
+                            false,
+                            &tx_op_ids,
+                            &settlement_op_ids,
+                            &transfer_or_tx_movement_ops,
+                            pool_id.as_str(),
+                        ),
+                        OpPoolRole::QuotaCreate | OpPoolRole::QuotaModify
+                    ) {
+                        op_posting_delta.map(|d| old_amt_v.saturating_add(d))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(old_amt_v);
+
+            if old_amt_v <= 0
+                || new_amt_v <= 0
+                || old_amt_v > max_business
+                || new_amt_v > max_business
+            {
+                unconvertible_change_count += 1;
+                continue;
+            }
+
+            let mut inferred_here = false;
+            let old_name = before.name.unwrap_or_else(|| {
+                inferred_here = true;
+                running_name.clone()
+            });
+            let new_name = after.name.unwrap_or_else(|| {
+                inferred_here = true;
+                old_name.clone()
+            });
+            let old_start = before
+                .start_date
+                .as_deref()
+                .and_then(|x| LedgerDate::parse(x).ok())
+                .unwrap_or_else(|| {
+                    inferred_here = true;
+                    running_range.start()
+                });
+            let old_end = before
+                .end_date
+                .as_deref()
+                .and_then(|x| LedgerDate::parse(x).ok())
+                .unwrap_or_else(|| {
+                    inferred_here = true;
+                    running_range.end_inclusive()
+                });
+            let new_start = after
+                .start_date
+                .as_deref()
+                .and_then(|x| LedgerDate::parse(x).ok())
+                .unwrap_or_else(|| {
+                    inferred_here = true;
+                    old_start
+                });
+            let new_end = after
+                .end_date
+                .as_deref()
+                .and_then(|x| LedgerDate::parse(x).ok())
+                .unwrap_or_else(|| {
+                    inferred_here = true;
+                    old_end
+                });
+
+            let (Ok(old_range), Ok(new_range)) = (
+                DateRange::new(old_start, old_end),
+                DateRange::new(new_start, new_end),
+            ) else {
+                unconvertible_change_count += 1;
+                continue;
+            };
+
+            if seen_change_ids.contains(cid) {
+                unconvertible_change_count += 1;
+                continue;
+            }
+            seen_change_ids.insert(cid.clone());
+            covered_quota_ops.insert(op_id);
+            if inferred_here {
+                inferred_field_count += 1;
+            }
+            changes.push(BudgetChange {
+                id: cid.clone(),
+                budget_id: bid.clone(),
+                operation_id: op_id.to_owned(),
+                old_name: old_name.clone(),
+                new_name: new_name.clone(),
+                old_amount: Money::from_cents(old_amt_v as i64),
+                new_amount: Money::from_cents(new_amt_v as i64),
+                old_range,
+                new_range,
+                changed_at: *changed_at,
+            });
+            running_amount = Some(new_amt_v);
+            running_name = new_name;
+            running_range = new_range;
+        }
+
+        // Priority 1: derived from budget_changes chain (reconciled against uncovered quota postings).
+        // Priority 2: quota-only postings sum (never refunds, income, transfers, or settlements).
+        // Priority 3: unknown non-tx/non-transfer/non-settlement postings sum.
+        let has_uncovered_quota_ops = quota_posting_ops
+            .iter()
+            .any(|oid| !covered_quota_ops.contains(oid));
+        let resolved_amount: i64 = if let Some(a) =
+            running_amount.filter(|v| *v > 0 && *v <= max_business)
+        {
+            if has_uncovered_quota_ops
+                && quota_posting_sum > 0
+                && quota_posting_sum <= max_business
+                && running_amount != Some(quota_posting_sum)
+            {
+                import_warnings.push(format!(
+                        "预算「{bname}」存在缺少或无法转换变更记录的额度调整操作，已按预算额度分录恢复最终额度，部分历史明细缺失。"
+                    ));
+                quota_posting_sum as i64
+            } else {
+                a as i64
+            }
+        } else if quota_posting_sum > 0 && quota_posting_sum <= max_business {
+            if quota_posting_ops.len() > 1 && b_changes.is_empty() {
+                import_warnings.push(format!(
+                    "预算「{bname}」在源备份中缺少变更历史记录，已按预算额度分录恢复最终额度，历史明细无法完整还原。"
+                ));
+            }
+            quota_posting_sum as i64
+        } else if saw_unknown_op && unknown_posting_sum > 0 && unknown_posting_sum <= max_business {
+            import_warnings.push(format!(
+                "预算「{bname}」缺少明确额度变更记录，已排除交易/退款/转账/结转后估算初始额度，请核对。"
+            ));
+            unknown_posting_sum as i64
+        } else {
+            import_warnings.push(format!(
+                "预算「{bname}」在源备份中缺少可恢复的原始额度数据，已暂设为 0.01 元，请在核对后手动调整。"
+            ));
+            1
+        };
+
+        if omitted_creation_count > 0 {
+            import_warnings.push(format!(
+                "预算「{bname}」的 {omitted_creation_count} 条创建快照已折算为原始额度（Windows 变更历史仅记录创建后的修改）。"
+            ));
+        }
+        if unconvertible_change_count > 0 {
+            import_warnings.push(format!(
+                "预算「{bname}」有 {unconvertible_change_count} 条源端变更记录缺少必要字段或无法无损转换，未写入变更历史。"
+            ));
+        }
+        if inferred_field_count > 0 {
+            import_warnings.push(format!(
+                "预算「{bname}」有 {inferred_field_count} 条变更记录缺少部分名称或起止日期，已按上下文推断补齐。"
+            ));
+        }
+
+        amounts.insert(bid.clone(), resolved_amount);
+    }
+
+    ReconstructedBudgetData {
+        amounts,
+        changes,
+        import_warnings,
+    }
+}
+
+fn build_tx_for_op_map(
+    ops_raw: &[GrdbOpRow],
+    links_raw: &[GrdbLinkRow],
+) -> HashMap<String, String> {
+    let mut tx_for_op: HashMap<String, String> = HashMap::new();
+    for (op_id, _, _, _, _, _, _, res_json) in ops_raw {
+        if let Ok(parsed) = serde_json::from_str::<GrdbOperationResultSummary>(res_json) {
+            if parsed.created_transaction_ids.len() == 1 {
+                tx_for_op.insert(op_id.clone(), parsed.created_transaction_ids[0].clone());
+            }
+        }
+    }
+    let mut unique_link_by_op: HashMap<&str, Option<&str>> = HashMap::new();
+    for (expense_id, _, _, op_id) in links_raw {
+        unique_link_by_op
+            .entry(op_id.as_str())
+            .and_modify(|cur| {
+                if *cur != Some(expense_id.as_str()) {
+                    *cur = None;
+                }
+            })
+            .or_insert(Some(expense_id.as_str()));
+    }
+    for (op_id, exp_opt) in unique_link_by_op {
+        if let Some(exp_id) = exp_opt {
+            tx_for_op
+                .entry(op_id.to_owned())
+                .or_insert_with(|| exp_id.to_owned());
+        }
+    }
+    tx_for_op
+}
+
+/// Inspects a verified GRDB v5 database read-only and returns any non-lossless import warnings
+/// (matching `import_grdb_to_windows_encrypted_with_report` verbatim).
+pub fn inspect_grdb_import_warnings(grdb_db: &SqlCipherDatabase) -> Result<Vec<String>, DataError> {
+    let read_tx = grdb_db.begin_read()?;
+    let src = read_tx.connection();
+    let has_win_meta: bool = src
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            params![WINDOWS_META_SETTING_KEY],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if has_win_meta {
+        read_tx.finish()?;
+        return Ok(Vec::new());
+    }
+
+    let budgets_raw: Vec<GrdbBudgetRow> = {
+        let mut stmt = src.prepare(
+            "SELECT id, name, pool_id, start_date, end_date, status, lifecycle_generation, \
+                    CAST(created_at AS INTEGER), CAST(updated_at AS INTEGER) \
+             FROM budgets ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let ops_raw: Vec<GrdbOpRow> = {
+        let mut stmt = src.prepare(
+            "SELECT id, idempotency_key, command_kind, command_fingerprint, audit_summary, \
+                    result_revision, CAST(recorded_at AS INTEGER), result_summary \
+             FROM operations ORDER BY result_revision ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let links_raw: Vec<GrdbLinkRow> = {
+        let mut stmt = src.prepare(
+            "SELECT expense_id, budget_id, deducted_amount_cents, operation_id \
+             FROM expense_budget_links ORDER BY expense_id ASC, budget_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let postings_raw: Vec<GrdbPostingRow> = {
+        let mut stmt = src.prepare(
+            "SELECT id, operation_id, pool_id, delta_cents, CAST(created_at AS INTEGER), effective_date, settlement_id \
+             FROM postings ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let movements_raw: Vec<GrdbMovementRow> = {
+        let mut stmt = src.prepare(
+            "SELECT id, lot_id, pool_id, operation_id, kind, amount_cents, effective_date, source_movement_id \
+             FROM lot_movements ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let settlements_raw: Vec<(String, String, i64, i64, i64, String, i64)> = {
+        let mut stmt = src.prepare(
+            "SELECT id, budget_id, lifecycle_generation, target_amount_cents, carried_amount_cents, \
+                    operation_id, CAST(created_at AS INTEGER) \
+             FROM budget_settlements ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let budget_changes_raw: Vec<GrdbBudgetChangeRow> = {
+        let mut stmt = src.prepare(
+            "SELECT bc.id, bc.budget_id, bc.before_value, bc.after_value, bc.note, \
+                    CAST(bc.changed_at AS INTEGER), bc.operation_id \
+             FROM budget_changes bc \
+             LEFT JOIN operations o ON o.id = bc.operation_id \
+             ORDER BY COALESCE(o.result_revision, 0) ASC, CAST(bc.changed_at AS INTEGER) ASC, bc.rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    read_tx.finish()?;
+
+    let tx_for_op = build_tx_for_op_map(&ops_raw, &links_raw);
+    let reconstructed = reconstruct_grdb_budgets_and_changes(
+        &budgets_raw,
+        &ops_raw,
+        &links_raw,
+        &postings_raw,
+        &movements_raw,
+        &settlements_raw,
+        &budget_changes_raw,
+        &tx_for_op,
+    );
+    Ok(reconstructed.import_warnings)
+}
+
 /// Imports a verified GRDB v5 (macOS/Android or Windows-exported) encrypted database into a
 /// Windows v5 SQLCipher database encrypted with `RawHex(target_dek)`.
 pub fn import_grdb_to_windows_encrypted(
@@ -994,6 +1768,18 @@ pub fn import_grdb_to_windows_encrypted(
     target_dek: &Dek,
     now_unix: i64,
 ) -> Result<abacus_core::application::BackupSummary, DataError> {
+    import_grdb_to_windows_encrypted_with_report(grdb_db, dest_path, target_dek, now_unix)
+        .map(|r| r.summary)
+}
+
+/// Imports a verified GRDB v5 encrypted database and returns both the backup summary and any
+/// explicit warnings for non-lossless or missing source history (N8).
+pub fn import_grdb_to_windows_encrypted_with_report(
+    grdb_db: &SqlCipherDatabase,
+    dest_path: &Path,
+    target_dek: &Dek,
+    now_unix: i64,
+) -> Result<GrdbImportReport, DataError> {
     let _ = validate_grdb_database(grdb_db)?;
     if dest_path.exists() {
         return Err(DataError::InvalidInput(format!(
@@ -1111,12 +1897,12 @@ pub fn import_grdb_to_windows_encrypted(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
-    let links_raw: Vec<(String, String, i64)> = {
+    let links_raw: Vec<GrdbLinkRow> = {
         let mut stmt = src.prepare(
-            "SELECT expense_id, budget_id, deducted_amount_cents \
+            "SELECT expense_id, budget_id, deducted_amount_cents, operation_id \
              FROM expense_budget_links ORDER BY expense_id ASC, budget_id ASC",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
@@ -1129,9 +1915,9 @@ pub fn import_grdb_to_windows_encrypted(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
-    let postings_raw: Vec<(String, String, String, i64, Option<i64>, String)> = {
+    let postings_raw: Vec<GrdbPostingRow> = {
         let mut stmt = src.prepare(
-            "SELECT id, operation_id, pool_id, delta_cents, CAST(created_at AS INTEGER), effective_date \
+            "SELECT id, operation_id, pool_id, delta_cents, CAST(created_at AS INTEGER), effective_date, settlement_id \
              FROM postings ORDER BY rowid ASC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1142,6 +1928,7 @@ pub fn import_grdb_to_windows_encrypted(
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -1205,6 +1992,28 @@ pub fn import_grdb_to_windows_encrypted(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
+    let budget_changes_raw: Vec<GrdbBudgetChangeRow> = {
+        let mut stmt = src.prepare(
+            "SELECT bc.id, bc.budget_id, bc.before_value, bc.after_value, bc.note, \
+                    CAST(bc.changed_at AS INTEGER), bc.operation_id \
+             FROM budget_changes bc \
+             LEFT JOIN operations o ON o.id = bc.operation_id \
+             ORDER BY COALESCE(o.result_revision, 0) ASC, CAST(bc.changed_at AS INTEGER) ASC, bc.rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
     let settings_raw: Vec<(String, Option<String>, i64)> = {
         let mut stmt = src.prepare(
             "SELECT key, value, CAST(updated_at AS INTEGER) FROM settings ORDER BY key ASC",
@@ -1253,36 +2062,29 @@ pub fn import_grdb_to_windows_encrypted(
 
     read_tx.finish()?;
 
-    // Build posting -> transaction_id map from GRDB operations.result_summary
-    let mut tx_for_op: HashMap<String, String> = HashMap::new();
-    for (op_id, _, _, _, _, _, _, res_json) in &ops_raw {
-        if let Ok(parsed) = serde_json::from_str::<GrdbOperationResultSummary>(res_json) {
-            if parsed.created_transaction_ids.len() == 1 {
-                tx_for_op.insert(op_id.clone(), parsed.created_transaction_ids[0].clone());
-            }
-        }
-    }
+    // Build posting -> transaction_id map from GRDB operations.result_summary (with link fallback)
+    let tx_for_op = build_tx_for_op_map(&ops_raw, &links_raw);
 
-    // Derive budgets.amount_cents when importing pure macOS/Android backups (no amount_cents column).
-    let mut derived_budget_amount: HashMap<String, i64> = HashMap::new();
-    for (pool_id, kind, budget_id) in &pools_raw {
-        if kind == "budget" {
-            if let Some(bid) = budget_id {
-                let mut positive_sum: i128 = 0;
-                for (_, _, p_pool, delta, _, _) in &postings_raw {
-                    if p_pool == pool_id && *delta > 0 {
-                        positive_sum += i128::from(*delta);
-                    }
-                }
-                let fallback = if positive_sum > 0 {
-                    i64::try_from(positive_sum).unwrap_or(1)
-                } else {
-                    1
-                };
-                derived_budget_amount.insert(bid.clone(), fallback);
-            }
-        }
-    }
+    // N8: Reconstruct budgets.amount_cents & budget_changes semantically when importing
+    // pure macOS/Android backups (never count refunds, income allocations, transfers, or settlements).
+    let reconstructed_budgets = if win_meta.is_none() {
+        Some(reconstruct_grdb_budgets_and_changes(
+            &budgets_raw,
+            &ops_raw,
+            &links_raw,
+            &postings_raw,
+            &movements_raw,
+            &settlements_raw,
+            &budget_changes_raw,
+            &tx_for_op,
+        ))
+    } else {
+        None
+    };
+    let import_warnings: Vec<String> = reconstructed_budgets
+        .as_ref()
+        .map(|r| r.import_warnings.clone())
+        .unwrap_or_default();
 
     let mut dst_db = SqlCipherDatabase::open_with_options(
         dest_path,
@@ -1377,7 +2179,11 @@ pub fn import_grdb_to_windows_encrypted(
         let amount_cents = win_meta
             .as_ref()
             .and_then(|m| m.budget_amounts.get(id).copied())
-            .or_else(|| derived_budget_amount.get(id).copied())
+            .or_else(|| {
+                reconstructed_budgets
+                    .as_ref()
+                    .and_then(|r| r.amounts.get(id).copied())
+            })
             .unwrap_or(1)
             .max(1);
         let (c_at, u_at) = win_meta
@@ -1437,7 +2243,7 @@ pub fn import_grdb_to_windows_encrypted(
         }
     }
 
-    for (expense_id, budget_id, deducted) in &links_raw {
+    for (expense_id, budget_id, deducted, _) in &links_raw {
         tx.execute(
             "INSERT INTO expense_budget_links (expense_id, budget_id, deducted_amount_cents) \
              VALUES (?1, ?2, ?3)",
@@ -1473,7 +2279,7 @@ pub fn import_grdb_to_windows_encrypted(
         }
     }
 
-    for (id, op_id, pool_id, delta_cents, created_at, eff_date) in &postings_raw {
+    for (id, op_id, pool_id, delta_cents, created_at, eff_date, _) in &postings_raw {
         if *delta_cents == 0 {
             continue;
         }
@@ -1602,6 +2408,31 @@ pub fn import_grdb_to_windows_encrypted(
                 params![mv_id, src_id],
             )?;
         }
+        if let Some(ref r) = reconstructed_budgets {
+            for ch in &r.changes {
+                tx.execute(
+                    "INSERT INTO budget_changes \
+                     (id, budget_id, operation_id, old_name, new_name, \
+                      old_amount_cents, new_amount_cents, \
+                      old_start_date, old_end_date, new_start_date, new_end_date, changed_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        ch.id,
+                        ch.budget_id,
+                        ch.operation_id,
+                        ch.old_name,
+                        ch.new_name,
+                        ch.old_amount.cents(),
+                        ch.new_amount.cents(),
+                        ch.old_range.start().to_iso_string(),
+                        ch.old_range.end_inclusive().to_iso_string(),
+                        ch.new_range.start().to_iso_string(),
+                        ch.new_range.end_inclusive().to_iso_string(),
+                        ch.changed_at,
+                    ],
+                )?;
+            }
+        }
     }
 
     for (id, budget_id, gen_i64, target_c, carried_c, op_id, settled_at) in &settlements_raw {
@@ -1619,13 +2450,24 @@ pub fn import_grdb_to_windows_encrypted(
         .collect();
     let valid_tx_ids: HashSet<&str> = txs_raw.iter().map(|row| row.0.as_str()).collect();
     for (id, name, template_json, is_enabled, next_run_at) in &recurring_rules_raw {
-        let ts = next_run_at.unwrap_or(now_unix);
+        let fallback_ts = next_run_at.unwrap_or(now_unix);
+        let (created_at, updated_at) = win_meta
+            .as_ref()
+            .and_then(|m| m.recurring_rule_timestamps.get(id).copied())
+            .unwrap_or((fallback_ts, fallback_ts));
         let safe_tpl = template_json.as_deref().unwrap_or("{}");
         tx.execute(
             "INSERT INTO recurring_rules \
              (id, name, template_json, is_enabled, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, name, safe_tpl, i64::from(*is_enabled != 0), ts, ts],
+            params![
+                id,
+                name,
+                safe_tpl,
+                i64::from(*is_enabled != 0),
+                created_at,
+                updated_at
+            ],
         )?;
     }
     for (id, rule_id, occ_key, due_local_date, confirmed_tx_id, status_raw) in &recurring_occ_raw {
@@ -1639,9 +2481,14 @@ pub fn import_grdb_to_windows_encrypted(
         let safe_tx_id = confirmed_tx_id
             .as_deref()
             .filter(|tid| valid_tx_ids.contains(tid));
-        let created_at = LedgerDate::parse(due_local_date)
-            .map(|d| d.to_epoch_days() * 86_400 + 4 * 3600)
-            .unwrap_or(now_unix);
+        let created_at = win_meta
+            .as_ref()
+            .and_then(|m| m.recurring_occurrence_created_at.get(id).copied())
+            .unwrap_or_else(|| {
+                LedgerDate::parse(due_local_date)
+                    .map(|d| d.to_epoch_days() * 86_400 + 4 * 3600)
+                    .unwrap_or(now_unix)
+            });
         tx.execute(
             "INSERT OR IGNORE INTO recurring_occurrences \
              (id, rule_id, occurrence_key, status, transaction_id, created_at) \
@@ -1699,5 +2546,9 @@ pub fn import_grdb_to_windows_encrypted(
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;
 
-    validate_windows_database(&dst_db, now_unix)
+    let summary = validate_windows_database(&dst_db, now_unix)?;
+    Ok(GrdbImportReport {
+        summary,
+        import_warnings,
+    })
 }

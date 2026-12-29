@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { BudgetProgressBar } from "../components/BudgetProgressBar";
+import { ListPaginationBar } from "../components/ListPaginationBar";
 import { OverdraftConfirmDialog } from "../components/OverdraftConfirmDialog";
 import { IconPlus } from "../components/SvgIcons";
 import { formatIpcError, ipc } from "../ipc/client";
 import type {
   BudgetChangeDto,
+  BudgetDeletePreviewDto,
   BudgetDetailDto,
   BudgetsView,
   PreparedMutationDto,
+  UpdateBudgetPreviewDto,
 } from "../ipc/types";
 import { useEscapeLayer } from "../utils/escStack";
 import {
@@ -16,30 +19,56 @@ import {
   formatPlainYuan,
   formatYuan,
   generateIdempotencyKey,
+  isPositiveCents,
+  isZeroCents,
+  negateCents,
+  toBigIntCents,
 } from "../utils/format";
-import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
+import {
+  commitConfirmedWithRetry,
+  RetryIntentCache,
+  submitSingleStepWithRetry,
+} from "../utils/retryIntent";
 
 interface BudgetsPageProps {
   data: BudgetsView | null;
   today: string;
+  keyword?: string;
   loading: boolean;
   error: string | null;
+  onQueryChange?: (keyword: string, offset: number) => void;
   onRefresh: () => Promise<void>;
   onStartExtend: (budget: BudgetDetailDto) => void;
 }
 
 const HISTORY_PAGE_SIZE = 10;
 
+export const BUDGET_EDIT_REVISION_CONFLICT_MESSAGE =
+  "账本已在其他操作中更新，为避免覆盖最新更改，已阻止本次保存。请取消并刷新后重试。";
+
+export function hasBudgetPreviewRevisionConflict(
+  formBaseRevision: number | null,
+  previewRevision: number,
+): boolean {
+  return formBaseRevision !== null && previewRevision !== formBaseRevision;
+}
+
 export function BudgetsPage({
   data,
   today,
+  keyword = "",
   loading,
   error,
+  onQueryChange,
   onRefresh,
   onStartExtend,
 }: BudgetsPageProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBaseRevision, setEditingBaseRevision] = useState<number | null>(null);
+  const [editingOrigStart, setEditingOrigStart] = useState("");
+  const [editingOrigEnd, setEditingOrigEnd] = useState("");
+  const [outOfRangePreview, setOutOfRangePreview] = useState<UpdateBudgetPreviewDto | null>(null);
+  const [unlinkExpenseIds, setUnlinkExpenseIds] = useState<string[]>([]);
   const [showCreate, setShowCreate] = useState(false);
 
   // W30: On-demand paginated change history per expanded budget
@@ -61,12 +90,18 @@ export function BudgetsPage({
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [deletingBudget, setDeletingBudget] = useState<BudgetDetailDto | null>(null);
+  const [deletePreview, setDeletePreview] = useState<BudgetDeletePreviewDto | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [deleteEvacTarget, setDeleteEvacTarget] = useState<string>("");
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
   const [pendingPlan, setPendingPlan] = useState<{
     dto: PreparedMutationDto;
     idempotencyKey: string;
   } | null>(null);
   const mountedRef = useRef(true);
   const retryCacheRef = useRef(new RetryIntentCache());
+  const deletePreviewSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,6 +168,10 @@ export function BudgetsPage({
     setShowCreate(false);
     setEditingId(budget.id);
     setEditingBaseRevision(data?.revision ?? null);
+    setEditingOrigStart(budget.start_date);
+    setEditingOrigEnd(budget.end_date);
+    setOutOfRangePreview(null);
+    setUnlinkExpenseIds([]);
     setName(budget.name);
     setAmountYuan(formatPlainYuan(budget.amount_cents));
     setStartDate(budget.start_date);
@@ -146,30 +185,57 @@ export function BudgetsPage({
     setShowCreate(false);
     setEditingId(null);
     setEditingBaseRevision(null);
+    setOutOfRangePreview(null);
+    setUnlinkExpenseIds([]);
     setFormError(null);
     retryCacheRef.current.clear();
   }
 
-  useEscapeLayer(Boolean(pendingPlan || showCreate || editingId), () => {
-    if (submitting) return;
-    if (pendingPlan) {
-      setPendingPlan(null);
-      setFormError(null);
-    } else {
-      setShowCreate(false);
-      setEditingId(null);
-      setEditingBaseRevision(null);
-      setFormError(null);
-      retryCacheRef.current.clear();
-    }
-  });
+  useEscapeLayer(
+    Boolean(pendingPlan || outOfRangePreview || deletingBudget || showCreate || editingId),
+    () => {
+      if (submitting) return;
+      if (pendingPlan) {
+        setPendingPlan(null);
+        setFormError(null);
+      } else if (outOfRangePreview) {
+        setOutOfRangePreview(null);
+        setUnlinkExpenseIds([]);
+        setFormError(null);
+      } else if (deletingBudget) {
+        deletePreviewSeqRef.current += 1;
+        setDeletingBudget(null);
+        setDeletePreview(null);
+        setDeletePreviewLoading(false);
+        setDeleteModalError(null);
+      } else {
+        setShowCreate(false);
+        setEditingId(null);
+        setEditingBaseRevision(null);
+        setOutOfRangePreview(null);
+        setUnlinkExpenseIds([]);
+        setFormError(null);
+        retryCacheRef.current.clear();
+      }
+    },
+  );
 
-  async function handleSubmit(e: Event): Promise<void> {
-    e.preventDefault();
-    if (submitting) return;
+  async function executeSaveBudget(
+    unlinkIds: string[],
+    confirmKeepOutOfRange: boolean,
+  ): Promise<void> {
+    if (
+      editingId &&
+      outOfRangePreview &&
+      hasBudgetPreviewRevisionConflict(editingBaseRevision, outOfRangePreview.revision)
+    ) {
+      setFormError(BUDGET_EDIT_REVISION_CONFLICT_MESSAGE);
+      return;
+    }
     setFormError(null);
     setSubmitting(true);
     try {
+      const sortedUnlink = [...unlinkIds].sort();
       const signature = JSON.stringify({
         editingId,
         editingBaseRevision,
@@ -177,27 +243,38 @@ export function BudgetsPage({
         amountYuan,
         startDate,
         endDate,
+        unlinkIds: sortedUnlink,
+        confirmKeepOutOfRange,
       });
-      const outcome = await submitWithRetry({
+      const outcome = await submitSingleStepWithRetry({
         cache: retryCacheRef.current,
         signature,
         makeIdempotencyKey: () => generateIdempotencyKey("budget"),
-        prepare: () =>
+        expectedRevision: editingId ? editingBaseRevision : null,
+        execute: (key, expectedRevision) =>
           editingId
-            ? ipc.prepareUpdateBudget({
-                budget_id: editingId,
-                name,
-                amount_yuan: amountYuan,
-                start_date: startDate,
-                end_date: endDate,
-                expected_revision: editingBaseRevision,
-              })
-            : ipc.prepareCreateBudget({
-                name,
-                amount_yuan: amountYuan,
-                start_date: startDate,
-                end_date: endDate,
-              }),
+            ? ipc.saveUpdateBudget(
+                {
+                  budget_id: editingId,
+                  name,
+                  amount_yuan: amountYuan,
+                  start_date: startDate,
+                  end_date: endDate,
+                  unlink_out_of_range_expense_ids: sortedUnlink,
+                  confirm_keep_out_of_range_expenses: confirmKeepOutOfRange,
+                  expected_revision: expectedRevision,
+                },
+                key,
+              )
+            : ipc.saveCreateBudget(
+                {
+                  name,
+                  amount_yuan: amountYuan,
+                  start_date: startDate,
+                  end_date: endDate,
+                },
+                key,
+              ),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
@@ -205,12 +282,15 @@ export function BudgetsPage({
         allowAutoReprepareOnStale: !editingId,
         onNeedsConfirmation: (dto, idempotencyKey) => {
           if (mountedRef.current) {
+            setOutOfRangePreview(null);
             setPendingPlan({ dto, idempotencyKey });
             setSubmitting(false);
           }
         },
       });
       if (!mountedRef.current || outcome === "needs_confirmation") return;
+      setOutOfRangePreview(null);
+      setUnlinkExpenseIds([]);
       setShowCreate(false);
       setEditingId(null);
       setEditingBaseRevision(null);
@@ -227,16 +307,56 @@ export function BudgetsPage({
     }
   }
 
+  async function handleSubmit(e: Event): Promise<void> {
+    e.preventDefault();
+    if (submitting) return;
+    if (editingId && (startDate !== editingOrigStart || endDate !== editingOrigEnd)) {
+      setFormError(null);
+      setSubmitting(true);
+      try {
+        const preview = await ipc.previewUpdateBudget(editingId, startDate, endDate);
+        if (!mountedRef.current) return;
+        const conflict = hasBudgetPreviewRevisionConflict(editingBaseRevision, preview.revision);
+        if (conflict) {
+          if (preview.out_of_range_expenses.length > 0) {
+            setOutOfRangePreview(preview);
+            setUnlinkExpenseIds(preview.out_of_range_expenses.map((x) => x.expense_id));
+          }
+          setFormError(BUDGET_EDIT_REVISION_CONFLICT_MESSAGE);
+          setSubmitting(false);
+          return;
+        }
+        if (preview.out_of_range_expenses.length > 0) {
+          setOutOfRangePreview(preview);
+          setUnlinkExpenseIds(preview.out_of_range_expenses.map((x) => x.expense_id));
+          setSubmitting(false);
+          return;
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setFormError(formatIpcError(err));
+          setSubmitting(false);
+        }
+        return;
+      }
+      setSubmitting(false);
+    }
+    await executeSaveBudget([], false);
+  }
+
   async function confirmOverdraft(): Promise<void> {
     if (!pendingPlan || submitting) return;
     setSubmitting(true);
     setFormError(null);
     try {
-      await ipc.commitPlan(
-        pendingPlan.dto.plan_token,
-        pendingPlan.idempotencyKey,
-        true,
-      );
+      await commitConfirmedWithRetry({
+        cache: retryCacheRef.current,
+        dto: pendingPlan.dto,
+        idempotencyKey: pendingPlan.idempotencyKey,
+        commit: async (dto, key, confirmed) => {
+          await ipc.commitPlan(dto.plan_token, key, confirmed);
+        },
+      });
       if (!mountedRef.current) return;
       setPendingPlan(null);
       setShowCreate(false);
@@ -266,16 +386,58 @@ export function BudgetsPage({
     }
   }
 
-  async function handleDeleteBudget(budgetId: string): Promise<void> {
+  function openDeleteBudgetDialog(budget: BudgetDetailDto): void {
     if (submitting) return;
-    setSubmitting(true);
+    const seq = deletePreviewSeqRef.current + 1;
+    deletePreviewSeqRef.current = seq;
     setActionError(null);
+    setDeleteModalError(null);
+    setDeletePreview(null);
+    setDeleteEvacTarget("");
+    setDeletePreviewLoading(true);
+    setDeletingBudget(budget);
+    void ipc
+      .previewSoftDeleteBudget(budget.id)
+      .then((prev) => {
+        if (!mountedRef.current || deletePreviewSeqRef.current !== seq) return;
+        setDeletePreview(prev);
+        if (prev.requires_evacuation) {
+          setDeleteEvacTarget(prev.unallocated_pool_id);
+        }
+      })
+      .catch((err) => {
+        if (!mountedRef.current || deletePreviewSeqRef.current !== seq) return;
+        setDeleteModalError(formatIpcError(err));
+      })
+      .finally(() => {
+        if (mountedRef.current && deletePreviewSeqRef.current === seq) {
+          setDeletePreviewLoading(false);
+        }
+      });
+  }
+
+  async function confirmDeleteBudget(): Promise<void> {
+    if (!deletingBudget || submitting || deletePreviewLoading || !deletePreview) return;
+    if (deletePreview.requires_evacuation && !deleteEvacTarget) {
+      setDeleteModalError("请先选择剩余余额的迁出目标资金池。");
+      return;
+    }
+    setSubmitting(true);
+    setDeleteModalError(null);
     try {
-      const prepared = await ipc.prepareSoftDeleteBudget(budgetId);
+      const evac = deletePreview.requires_evacuation ? deleteEvacTarget : null;
+      const prepared = await ipc.prepareSoftDeleteBudget(
+        deletingBudget.id,
+        deletePreview.revision,
+        evac,
+      );
       await ipc.commitPlan(prepared.plan_token, generateIdempotencyKey("del-bdg"), false);
+      if (!mountedRef.current) return;
+      setDeletingBudget(null);
+      setDeletePreview(null);
       await onRefresh();
     } catch (err) {
-      if (mountedRef.current) setActionError(formatIpcError(err));
+      if (mountedRef.current) setDeleteModalError(formatIpcError(err));
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }
@@ -299,6 +461,22 @@ export function BudgetsPage({
 
         {error && <div class="alert alert-danger">{error}</div>}
         {actionError && <div class="alert alert-danger">{actionError}</div>}
+
+        {onQueryChange && (
+          <div class="panel inline-form">
+            <input
+              type="text"
+              class="input"
+              aria-label="搜索预算"
+              placeholder="按名称搜索预算"
+              value={keyword}
+              onInput={(e) => onQueryChange((e.currentTarget as HTMLInputElement).value, 0)}
+            />
+            <span class="hint-text">
+              {`共 ${data?.total_count ?? data?.budgets.length ?? 0} 个`}
+            </span>
+          </div>
+        )}
 
         {(showCreate || editingId) && (
           <form class="panel form-stack" onSubmit={handleSubmit}>
@@ -375,7 +553,7 @@ export function BudgetsPage({
               const historyOpen = expandedHistoryId === budget.id;
               const isArchived = budget.status === "archived";
               const expiredNotSettled =
-                effectiveToday > budget.end_date && budget.settled_carried_cents === 0 && !isArchived;
+                effectiveToday > budget.end_date && isZeroCents(budget.settled_carried_cents) && !isArchived;
               return (
                 <div key={budget.id} class="panel budget-card">
                   <div class="panel-header">
@@ -424,7 +602,7 @@ export function BudgetsPage({
                         type="button"
                         class="btn btn-ghost btn-sm"
                         disabled={submitting}
-                        onClick={() => void handleDeleteBudget(budget.id)}
+                        onClick={() => openDeleteBudgetDialog(budget)}
                       >
                         删除
                       </button>
@@ -435,7 +613,7 @@ export function BudgetsPage({
                     <span>
                       总额 <strong>{formatYuan(budget.amount_cents)}</strong>
                     </span>
-                    {budget.total_funded_cents !== budget.amount_cents && (
+                    {toBigIntCents(budget.total_funded_cents) !== toBigIntCents(budget.amount_cents) && (
                       <span>
                         总注资 <strong>{formatYuan(budget.total_funded_cents)}</strong>
                       </span>
@@ -446,7 +624,7 @@ export function BudgetsPage({
                     <span class={budget.is_overdraft ? "text-danger" : ""}>
                       余额 <strong>{formatYuan(budget.balance_cents)}</strong>
                     </span>
-                    {budget.settled_carried_cents > 0 && (
+                    {isPositiveCents(budget.settled_carried_cents) && (
                       <span class="text-income">
                         已结转储蓄 <strong>{formatYuan(budget.settled_carried_cents)}</strong>
                       </span>
@@ -462,7 +640,7 @@ export function BudgetsPage({
 
                   {budget.is_overdraft && (
                     <div class="alert alert-warning">
-                      {`当前超支 ${formatYuan(-budget.balance_cents)}`}
+                      {`当前超支 ${formatYuan(negateCents(budget.balance_cents))}`}
                     </div>
                   )}
 
@@ -519,7 +697,194 @@ export function BudgetsPage({
             })}
           </div>
         )}
+        {data && onQueryChange && (
+          <ListPaginationBar
+            totalCount={data.total_count ?? data.budgets.length}
+            itemCount={data.budgets.length}
+            limit={data.limit ?? 50}
+            offset={data.offset ?? 0}
+            hasMore={data.has_more ?? false}
+            unit="个"
+            disabled={loading || submitting}
+            className="panel pagination-bar"
+            onPageChange={(nextOffset) => onQueryChange(keyword, nextOffset)}
+          />
+        )}
       </section>
+
+      {deletingBudget && (
+        <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="del-budget-title">
+          <div class="modal-card modal-enter">
+            <h2 id="del-budget-title" class="modal-title">{`移入最近删除：${deletingBudget.name}`}</h2>
+            <p class="muted-text">
+              预算移入最近删除后保留 30 天，可随时恢复。
+            </p>
+            {deletePreviewLoading && <div class="hint-text">正在检查剩余余额与关联支出…</div>}
+            {deletePreview &&
+              (deletePreview.active_linked_expense_count > 0 ||
+                deletePreview.trashed_linked_expense_group_count > 0) && (
+                <div class="alert alert-warning">
+                  {`关联依赖提醒：活动支出 ${deletePreview.active_linked_expense_count} 笔、回收站支出组 ${deletePreview.trashed_linked_expense_group_count} 个。删除后仍可在编辑或恢复支出时一键解除失效关联。`}
+                </div>
+              )}
+            {deletePreview?.requires_evacuation && (
+              <div class="form-stack">
+                <div class="alert alert-warning">
+                  {`当前预算仍有剩余正余额 ${formatYuan(deletePreview.remaining_balance_cents)}`}
+                  {isPositiveCents(deletePreview.external_funded_remaining_cents)
+                    ? `（含已分配收入/外部转入 ${formatYuan(deletePreview.external_funded_remaining_cents)}）`
+                    : ""}
+                  ，请显式选择迁出目标资金池后再移入最近删除：
+                </div>
+                <label class="field">
+                  <span class="field-label">迁出目标资金池</span>
+                  <select
+                    class="input"
+                    value={deleteEvacTarget}
+                    disabled={submitting}
+                    onChange={(e) => setDeleteEvacTarget((e.currentTarget as HTMLSelectElement).value)}
+                  >
+                    <option value={deletePreview.unallocated_pool_id}>未分配资金池</option>
+                    <option value={deletePreview.savings_pool_id}>储蓄资金池</option>
+                  </select>
+                </label>
+              </div>
+            )}
+            {deleteModalError && <div class="alert alert-danger">{deleteModalError}</div>}
+            <div class="modal-footer">
+              <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={submitting}
+                onClick={() => {
+                  deletePreviewSeqRef.current += 1;
+                  setDeletingBudget(null);
+                  setDeletePreview(null);
+                  setDeletePreviewLoading(false);
+                  setDeleteModalError(null);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn btn-danger"
+                disabled={
+                  submitting ||
+                  deletePreviewLoading ||
+                  !deletePreview ||
+                  (deletePreview.requires_evacuation && !deleteEvacTarget)
+                }
+                onClick={() => void confirmDeleteBudget()}
+              >
+                {submitting
+                  ? "处理中…"
+                  : deletePreview?.requires_evacuation
+                    ? "迁出余额并删除"
+                    : "确认删除"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {outOfRangePreview && (() => {
+        const outOfRangeRevisionConflict = hasBudgetPreviewRevisionConflict(
+          editingBaseRevision,
+          outOfRangePreview.revision,
+        );
+        return (
+        <div
+          class="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="out-of-range-title"
+        >
+          <div class="modal-card modal-card-wide modal-enter">
+            <h2 id="out-of-range-title" class="modal-title">
+              {`周期变更会影响 ${outOfRangePreview.out_of_range_expenses.length} 笔已关联支出`}
+            </h2>
+            <p class="muted-text">
+              {`新周期 ${outOfRangePreview.new_start_date} ~ ${outOfRangePreview.new_end_date} 之外仍存在以下旧支出。请勾选需要解绑的支出，未勾选的支出将在确认后保留在预算内。`}
+            </p>
+            <div class="tx-list">
+              {outOfRangePreview.out_of_range_expenses.map((item) => {
+                const checked = unlinkExpenseIds.includes(item.expense_id);
+                return (
+                  <label key={item.expense_id} class="tx-row checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={submitting}
+                      onChange={(e) => {
+                        const isChecked = (e.currentTarget as HTMLInputElement).checked;
+                        setUnlinkExpenseIds((prev) =>
+                          isChecked
+                            ? prev.includes(item.expense_id)
+                              ? prev
+                              : [...prev, item.expense_id]
+                            : prev.filter((id) => id !== item.expense_id),
+                        );
+                      }}
+                    />
+                    <div class="tx-main">
+                      <div class="tx-title-line">
+                        <span class="badge badge-neutral">{item.accounting_date}</span>
+                        <span class="tx-category">{item.category_name_snapshot}</span>
+                        {item.note && <span class="tx-note">{item.note}</span>}
+                      </div>
+                      <div class="tx-meta">
+                        <span>{`净扣减 ${formatYuan(item.net_expense_cents)}`}</span>
+                        {item.refunded_cents > 0 && (
+                          <span>{`（原 ${formatYuan(item.amount_cents)}，已退 ${formatYuan(item.refunded_cents)}）`}</span>
+                        )}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+            {formError && <div class="alert alert-danger">{formError}</div>}
+            <div class="modal-footer">
+              <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={submitting}
+                onClick={() => {
+                  setOutOfRangePreview(null);
+                  setUnlinkExpenseIds([]);
+                  setFormError(null);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={submitting || outOfRangeRevisionConflict}
+                onClick={() => void executeSaveBudget([], true)}
+              >
+                全部保留并保存
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={submitting || outOfRangeRevisionConflict || unlinkExpenseIds.length === 0}
+                onClick={() => {
+                  const keepRemaining =
+                    unlinkExpenseIds.length < outOfRangePreview.out_of_range_expenses.length;
+                  void executeSaveBudget(unlinkExpenseIds, keepRemaining);
+                }}
+              >
+                {submitting
+                  ? "保存中…"
+                  : `解绑已选（${unlinkExpenseIds.length} 笔）并保存`}
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
 
       {pendingPlan && (
         <OverdraftConfirmDialog
@@ -528,6 +893,7 @@ export function BudgetsPage({
           errorMessage={formError}
           onCancel={() => {
             if (submitting) return;
+            retryCacheRef.current.clear();
             setPendingPlan(null);
             setFormError(null);
           }}

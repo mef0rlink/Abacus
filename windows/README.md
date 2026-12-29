@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- **Rust**：`stable` + `clippy` + `rustfmt` + `x86_64-pc-windows-msvc` target（本机位于 `/Users/mima0000/Documents/develop/rust/`）
+- **Rust**：`stable` + `clippy` + `rustfmt` + `x86_64-pc-windows-msvc` target（通过 `PATH` 或自定义 `CARGO_HOME` / `RUSTUP_HOME` 提供）
 - **Node.js / npm**：`node >= 20`（当前 `v24.21.0` / `npm 11.19.0`）
 - **Windows 原生打包**：Windows 10/11 + WebView2 运行时 + NSIS（通过 Tauri CLI 或 `scripts/build-windows.ps1` / GitHub Actions 手动触发）
 
@@ -28,7 +28,7 @@ cargo test --locked --workspace
 cargo check --locked -p abacus-core --target x86_64-pc-windows-msvc
 ```
 
-> 若使用独立目录的 Rust 工具链，请显式传入 `RUSTUP_HOME=/Users/mima0000/Documents/develop/rust/rustup`、`CARGO_HOME=/Users/mima0000/Documents/develop/rust/cargo`，并将 `$CARGO_HOME/bin` 加入 `PATH`。
+> 若使用独立目录的 Rust 工具链，请显式传入 `RUSTUP_HOME=<path-to-rustup>`、`CARGO_HOME=<path-to-cargo>`，并将 `$CARGO_HOME/bin` 加入 `PATH`。
 
 ## Windows 打包双轨流程
 

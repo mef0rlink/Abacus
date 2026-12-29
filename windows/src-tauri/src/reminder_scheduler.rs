@@ -89,9 +89,18 @@ impl ToastNotifier for RecordingToastNotifier {
 struct ReminderRuntimeState {
     settings: SecuritySettings,
     has_record_today: bool,
+    /// R18: Tracks which Shanghai ledger date `has_record_today` belongs to so crossing
+    /// midnight while locked never suppresses the next day's empty-day reminder.
+    has_record_date: Option<LedgerDate>,
     last_fired_daily_date: Option<LedgerDate>,
     last_fired_empty_date: Option<LedgerDate>,
     stopped: bool,
+}
+
+impl ReminderRuntimeState {
+    fn effective_has_record_on(&self, today: LedgerDate) -> bool {
+        self.has_record_today && self.has_record_date == Some(today)
+    }
 }
 
 pub type ReminderClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -115,16 +124,29 @@ impl ReminderScheduler {
     }
 
     pub fn sync_from_ledger(&self, settings: SecuritySettings, has_record_today: bool) {
+        let now = (self.clock)();
+        let today = LedgerDate::from_unix_timestamp_shanghai(now).ok();
+        self.sync_from_ledger_for_date(settings, has_record_today, today);
+    }
+
+    pub fn sync_from_ledger_for_date(
+        &self,
+        settings: SecuritySettings,
+        has_record_today: bool,
+        today: Option<LedgerDate>,
+    ) {
         let (lock, cvar) = &*self.shared;
         if let Ok(mut st) = lock.lock() {
             st.settings = settings;
             st.has_record_today = has_record_today;
+            st.has_record_date = if has_record_today { today } else { None };
             cvar.notify_all();
         }
     }
 
     pub fn status(&self) -> ReminderScheduleStatusDto {
         let now = (self.clock)();
+        let today = LedgerDate::from_unix_timestamp_shanghai(now).ok();
         let (lock, _) = &*self.shared;
         let st = match lock.lock() {
             Ok(g) => g,
@@ -141,10 +163,11 @@ impl ReminderScheduler {
                 };
             }
         };
+        let effective_has_record = today.is_some_and(|d| st.effective_has_record_on(d));
         let next = compute_next_reminder(
             &st.settings,
             now,
-            st.has_record_today,
+            effective_has_record,
             st.last_fired_daily_date,
             st.last_fired_empty_date,
         )
@@ -155,7 +178,7 @@ impl ReminderScheduler {
             empty_day_reminder_enabled: st.settings.empty_day_reminder_enabled,
             reminder_hour: st.settings.reminder_hour,
             reminder_minute: st.settings.reminder_minute,
-            has_record_today: st.has_record_today,
+            has_record_today: effective_has_record,
             next_fire_at_unix: next.as_ref().map(|n| n.fire_at_unix),
             next_fire_kind: next.as_ref().map(|n| n.kind),
             next_fire_preview_body: next.map(|n| n.body),
@@ -165,15 +188,17 @@ impl ReminderScheduler {
     /// Evaluates due reminders against the cached in-memory snapshot only (zero DB access).
     pub fn evaluate_due_now(&self) -> Vec<ScheduledReminder> {
         let now = (self.clock)();
+        let today = LedgerDate::from_unix_timestamp_shanghai(now).ok();
         let due = {
             let (lock, _) = &*self.shared;
             let Ok(mut st) = lock.lock() else {
                 return Vec::new();
             };
+            let effective_has_record = today.is_some_and(|d| st.effective_has_record_on(d));
             let list = match due_reminders_now(
                 &st.settings,
                 now,
-                st.has_record_today,
+                effective_has_record,
                 st.last_fired_daily_date,
                 st.last_fired_empty_date,
             ) {
@@ -227,10 +252,13 @@ impl ReminderScheduler {
                         if st.stopped {
                             break;
                         }
+                        let today = LedgerDate::from_unix_timestamp_shanghai(now).ok();
+                        let effective_has_record =
+                            today.is_some_and(|d| st.effective_has_record_on(d));
                         let due = due_reminders_now(
                             &st.settings,
                             now,
-                            st.has_record_today,
+                            effective_has_record,
                             st.last_fired_daily_date,
                             st.last_fired_empty_date,
                         )
@@ -248,7 +276,7 @@ impl ReminderScheduler {
                         let next = compute_next_reminder(
                             &st.settings,
                             now,
-                            st.has_record_today,
+                            effective_has_record,
                             st.last_fired_daily_date,
                             st.last_fired_empty_date,
                         )

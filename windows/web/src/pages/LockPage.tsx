@@ -40,6 +40,9 @@ export function LockPage({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoredRecoveryKey, setRestoredRecoveryKey] = useState<string | null>(null);
+  const [preservedPath, setPreservedPath] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [launchAuthReset, setLaunchAuthReset] = useState(false);
   const [pendingRestoreBoot, setPendingRestoreBoot] = useState<BootstrapState | null>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
@@ -87,6 +90,9 @@ export function LockPage({
         false,
       );
       setRestoredRecoveryKey(res.new_recovery_key);
+      setPreservedPath(res.preserved_generation_path);
+      setImportWarnings(res.import_warnings ?? []);
+      setLaunchAuthReset(Boolean(res.launch_auth_reset_to_required));
       setPendingRestoreBoot(res.bootstrap);
     } catch (err) {
       setRestoreError(formatIpcError(err));
@@ -103,12 +109,44 @@ export function LockPage({
           <h1 class="title">恢复完成，请保存新恢复密钥</h1>
           <p class="muted-text">新代次已生成独立密钥信封，请妥善保存以下 58 位恢复密钥：</p>
           <div class="recovery-key-box">{restoredRecoveryKey}</div>
+          {preservedPath && (
+            <div class="alert alert-warning path-wrap">
+              {`原加密账本目录与指针已完整保全至：${preservedPath}。请确认新账本正常打开后再手动清理。`}
+            </div>
+          )}
+          {importWarnings.length > 0 && (
+            <div class="alert alert-warning path-wrap">
+              <div>跨端历史数据转换提示：</div>
+              {importWarnings.map((w, i) => (
+                <div key={i}>{`· ${w}`}</div>
+              ))}
+            </div>
+          )}
+          {launchAuthReset && (
+            <div class="alert alert-info">
+              为与本设备当前安全状态一致，已将“每次启动要求解锁”重置为开启；如需免解锁启动，请在进入账本后前往“设置”重新调整。
+            </div>
+          )}
+          {!pendingRestoreBoot.unlocked && (
+            <div class="alert alert-warning">
+              恢复已完成；由于恢复期间收到锁定请求，当前会话保持锁定。请先保存新恢复密钥，再返回解锁。
+            </div>
+          )}
           <button
             type="button"
             class="btn btn-primary"
-            onClick={() => void onRestored(pendingRestoreBoot)}
+            onClick={() => {
+              const boot = pendingRestoreBoot;
+              setRestoredRecoveryKey(null);
+              setPreservedPath(null);
+              setImportWarnings([]);
+              setLaunchAuthReset(false);
+              setPendingRestoreBoot(null);
+              setRestoreOpen(false);
+              void onRestored(boot);
+            }}
           >
-            我已保存，进入账本
+            {pendingRestoreBoot.unlocked ? "我已保存，进入账本" : "我已保存，前往解锁"}
           </button>
         </div>
       </main>
@@ -121,6 +159,9 @@ export function LockPage({
         <div class="center-card security-card">
           <IconLock />
           <h1 class="title">从加密备份恢复</h1>
+          <div class="alert alert-warning">
+            锁定状态下无法生成恢复前安全副本；恢复切换后，原加密账本目录与指针将完整迁至独立保全目录，不会自动删除。
+          </div>
           <div class="form-stack">
             <div class="field-row-inline">
               <input

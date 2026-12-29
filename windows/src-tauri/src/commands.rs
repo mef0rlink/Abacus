@@ -1,24 +1,27 @@
 use abacus_core::application::view_state::{
-    BudgetChangesPageView, BudgetsView, CategoriesView, FundsView, LedgerListView,
+    BudgetChangesPageView, BudgetDeletePreviewDto, BudgetOptionsPageView, BudgetsView,
+    CategoriesView, CategoryOptionsPageView, FundsView, InteractiveSaveOutcomeDto, LedgerListView,
     MaintenanceReportDto, MissedExpensesView, MutationImpactPreviewDto, OverviewView,
-    PreparedMutationDto, QuickEntryMetaView, RecoveryPreviewDto, RecurringRuleDto, RecurringView,
-    ReminderScheduleStatusDto, StatisticsView, ThemeMode, TrashView,
+    PoolOptionsPageView, PreparedMutationDto, PurgeTrashGroupPreviewDto, QuickEntryMetaView,
+    RecoveryPreviewDto, RecurringRuleDto, RecurringView, ReminderScheduleStatusDto, StatisticsView,
+    ThemeMode, TrashView, UpdateBudgetPreviewDto, UpdateRecurringRulePreviewDto,
 };
 use abacus_core::application::{
     BackupSummary, CommitResult, SecuritySettings, UnlockFlowState, UnlockMethod,
 };
 use abacus_data::BackupFileEntry;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::composition::{
-    AppComposition, ArchiveBudgetRequest, AttachExpensesRequest, BootstrapState,
+    AppComposition, ArchiveBudgetRequest, AttachExpensesRequest, BackupPreviewDto, BootstrapState,
     CompleteOnboardingRequest, ConfirmRecurringOccurrenceRequest, CreateBudgetRequest,
     CreateCategoryRequest, DeleteCategoryRequest, ExpenseRequest, ExtendBudgetRequest,
     IncomeRequest, IpcError, LedgerFilterRequest, PreviewExtendBudgetRequest,
-    PreviewRecoveryRequest, PreviewUpdateTransactionRequest, PurgeTrashGroupRequest,
-    RecoverFundsRequest, RecurringRuleRequest, RefundRequest, RenameCategoryRequest,
-    RestoreResultDto, RestoreTrashGroupRequest, RetroactiveExpenseRequest, SecuritySettingsView,
+    PreviewRecoveryRequest, PreviewUpdateBudgetRequest, PreviewUpdateRecurringRuleRequest,
+    PreviewUpdateTransactionRequest, PurgeTrashGroupRequest, RecoverFundsRequest,
+    RecurringRuleRequest, RefundRequest, RenameCategoryRequest, RestoreResultDto,
+    RestoreTrashGroupRequest, RetroactiveExpenseRequest, SecuritySettingsView,
     SoftDeleteBudgetRequest, SoftDeleteTransactionRequest, StatisticsRequest, TransferFundsRequest,
     UnlockAttemptResult, UpdateBudgetRequest, UpdateRecurringRuleRequest, UpdateTransactionRequest,
 };
@@ -47,7 +50,7 @@ pub fn p0_status() -> P0Status {
 fn sync_desktop_shell(app: &AppHandle, state: &AppComposition, theme: ThemeMode) {
     theme_icons::apply_theme_icons(app, theme);
     state.notify_tray_theme(theme);
-    state.notify_hotkey_enabled(state.cached_settings().global_hotkey_enabled);
+    state.notify_hotkey_enabled(state.effective_hotkey_enabled());
 }
 
 #[tauri::command]
@@ -62,9 +65,54 @@ pub fn bootstrap(
     Ok(boot)
 }
 
+/// R04: Shared lock execution helper ensuring both main and quick-entry windows re-enable
+/// capture protection and receive `abacus://session-locked` across manual, idle, tray, and Win+L locks.
+pub fn execute_lock_with_effects<P, E>(
+    state: &AppComposition,
+    is_system_lock: bool,
+    mut protect_window: P,
+    mut emit_locked: E,
+) -> Result<(), IpcError>
+where
+    P: FnMut(&str, bool),
+    E: FnMut(&str),
+{
+    for label in ["main", quick_entry_window::QUICK_ENTRY_WINDOW_LABEL] {
+        protect_window(label, true);
+    }
+    let res = if is_system_lock {
+        state.handle_system_session_lock()
+    } else {
+        state.lock_session()
+    };
+    if res.is_ok() {
+        emit_locked("abacus://session-locked");
+    }
+    res
+}
+
+pub(crate) fn lock_session_and_broadcast(
+    app: &AppHandle,
+    state: &AppComposition,
+    is_system_lock: bool,
+) -> Result<(), IpcError> {
+    execute_lock_with_effects(
+        state,
+        is_system_lock,
+        |label, protected| {
+            if let Some(win) = app.get_webview_window(label) {
+                windows_hooks::apply_content_protection(&win, protected);
+            }
+        },
+        |event| {
+            let _ = app.emit(event, ());
+        },
+    )
+}
+
 #[tauri::command]
-pub fn lock_session(state: State<'_, AppComposition>) -> Result<(), IpcError> {
-    state.lock_session()
+pub fn lock_session(app: AppHandle, state: State<'_, AppComposition>) -> Result<(), IpcError> {
+    lock_session_and_broadcast(&app, &state, false)
 }
 
 #[tauri::command]
@@ -102,8 +150,13 @@ pub fn get_ledger_page(
 }
 
 #[tauri::command]
-pub fn get_budgets_view(state: State<'_, AppComposition>) -> Result<BudgetsView, IpcError> {
-    state.get_budgets_view()
+pub fn get_budgets_view(
+    state: State<'_, AppComposition>,
+    keyword: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<BudgetsView, IpcError> {
+    state.get_budgets_view_paged(keyword, limit, offset)
 }
 
 #[tauri::command]
@@ -130,31 +183,106 @@ pub fn get_missed_expenses_for_budget(
     budget_id: String,
     window_start: Option<String>,
     window_end: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
 ) -> Result<MissedExpensesView, IpcError> {
-    state.get_missed_expenses_for_budget(budget_id, window_start, window_end)
+    state.get_missed_expenses_for_budget(budget_id, window_start, window_end, limit, offset)
 }
 
 #[tauri::command]
-pub fn get_trash_view(state: State<'_, AppComposition>) -> Result<TrashView, IpcError> {
-    state.get_trash_view()
+pub fn preview_update_budget(
+    state: State<'_, AppComposition>,
+    req: PreviewUpdateBudgetRequest,
+) -> Result<UpdateBudgetPreviewDto, IpcError> {
+    state.preview_update_budget(req)
 }
 
 #[tauri::command]
-pub fn get_categories_view(state: State<'_, AppComposition>) -> Result<CategoriesView, IpcError> {
-    state.get_categories_view()
+pub fn get_trash_view(
+    state: State<'_, AppComposition>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<TrashView, IpcError> {
+    state.get_trash_view_paged(limit, offset)
+}
+
+#[tauri::command]
+pub fn get_categories_view(
+    state: State<'_, AppComposition>,
+    keyword: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<CategoriesView, IpcError> {
+    state.get_categories_view_paged(keyword, limit, offset)
+}
+
+#[tauri::command]
+pub fn get_category_options(
+    state: State<'_, AppComposition>,
+    keyword: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    selected_ids: Option<Vec<String>>,
+) -> Result<CategoryOptionsPageView, IpcError> {
+    state.get_category_options(keyword, limit, offset, selected_ids)
+}
+
+#[tauri::command]
+pub fn get_budget_options(
+    state: State<'_, AppComposition>,
+    keyword: Option<String>,
+    include_archived: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    selected_budget_ids: Option<Vec<String>>,
+    selected_pool_ids: Option<Vec<String>>,
+) -> Result<BudgetOptionsPageView, IpcError> {
+    state.get_budget_options(
+        keyword,
+        include_archived,
+        limit,
+        offset,
+        selected_budget_ids,
+        selected_pool_ids,
+    )
 }
 
 #[tauri::command]
 pub fn get_quick_entry_meta(
     state: State<'_, AppComposition>,
     selected_expense_id: Option<String>,
+    selected_category_id: Option<String>,
+    selected_budget_ids: Option<Vec<String>>,
+    selected_pool_ids: Option<Vec<String>>,
 ) -> Result<QuickEntryMetaView, IpcError> {
-    state.get_quick_entry_meta(selected_expense_id)
+    state.get_quick_entry_meta_with_selected(
+        selected_expense_id,
+        selected_category_id,
+        selected_budget_ids.unwrap_or_default(),
+        selected_pool_ids.unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
-pub fn get_funds_view(state: State<'_, AppComposition>) -> Result<FundsView, IpcError> {
-    state.get_funds_view()
+pub fn get_funds_view(
+    state: State<'_, AppComposition>,
+    keyword: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<FundsView, IpcError> {
+    state.get_funds_view_paged(keyword, limit, offset)
+}
+
+#[tauri::command]
+pub fn get_pool_options(
+    state: State<'_, AppComposition>,
+    keyword: Option<String>,
+    include_archived: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    selected_pool_ids: Option<Vec<String>>,
+) -> Result<PoolOptionsPageView, IpcError> {
+    state.get_pool_options(keyword, include_archived, limit, offset, selected_pool_ids)
 }
 
 #[tauri::command]
@@ -294,6 +422,14 @@ pub fn prepare_attach_expenses_to_budget(
 }
 
 #[tauri::command]
+pub fn preview_soft_delete_budget(
+    state: State<'_, AppComposition>,
+    budget_id: String,
+) -> Result<BudgetDeletePreviewDto, IpcError> {
+    state.preview_soft_delete_budget(&budget_id)
+}
+
+#[tauri::command]
 pub fn prepare_soft_delete_budget(
     state: State<'_, AppComposition>,
     req: SoftDeleteBudgetRequest,
@@ -307,6 +443,14 @@ pub fn prepare_restore_trash_group(
     req: RestoreTrashGroupRequest,
 ) -> Result<PreparedMutationDto, IpcError> {
     state.prepare_restore_trash_group(req)
+}
+
+#[tauri::command]
+pub fn preview_purge_trash_group(
+    state: State<'_, AppComposition>,
+    group_id: String,
+) -> Result<PurgeTrashGroupPreviewDto, IpcError> {
+    state.preview_purge_trash_group(&group_id)
 }
 
 #[tauri::command]
@@ -368,6 +512,116 @@ pub fn commit_plan(
     let res = state.commit_plan(&plan_token, &idempotency_key, confirmed)?;
     let _ = app.emit("abacus://ledger-changed", ());
     Ok(res)
+}
+
+fn emit_if_committed(
+    app: &AppHandle,
+    outcome: InteractiveSaveOutcomeDto,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    if matches!(outcome, InteractiveSaveOutcomeDto::Committed { .. }) {
+        let _ = app.emit("abacus://ledger-changed", ());
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub fn save_expense(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: ExpenseRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_expense(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_expense_retroactive(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: RetroactiveExpenseRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_expense_retroactive(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_income(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: IncomeRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_income(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_refund(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: RefundRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_refund(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_create_budget(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: CreateBudgetRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_create_budget(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_update_budget(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: UpdateBudgetRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_update_budget(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_transfer_funds(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: TransferFundsRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_transfer_funds(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_create_category(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: CreateCategoryRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_create_category(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_rename_category(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: RenameCategoryRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_rename_category(req, &idempotency_key)?)
+}
+
+#[tauri::command]
+pub fn save_delete_category(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    req: DeleteCategoryRequest,
+    idempotency_key: String,
+) -> Result<InteractiveSaveOutcomeDto, IpcError> {
+    emit_if_committed(&app, state.save_delete_category(req, &idempotency_key)?)
 }
 
 // ---------- P6 Security, Backup, Restore & CSV Export Commands ----------
@@ -515,11 +769,12 @@ pub fn preview_backup(
     state: State<'_, AppComposition>,
     backup_path: String,
     backup_password: String,
-) -> Result<BackupSummary, IpcError> {
+) -> Result<BackupPreviewDto, IpcError> {
     state.preview_backup(&backup_path, &backup_password)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn restore_from_backup(
     app: AppHandle,
     state: State<'_, AppComposition>,
@@ -527,14 +782,22 @@ pub fn restore_from_backup(
     backup_password: String,
     new_application_password: String,
     enable_windows_hello: bool,
+    expected_file_sha256: Option<String>,
+    replace_default_backup_password: Option<bool>,
 ) -> Result<RestoreResultDto, IpcError> {
-    let res = state.restore_from_backup(
+    let res = state.restore_from_backup_with_options(
         &backup_path,
         &backup_password,
         &new_application_password,
         enable_windows_hello,
+        expected_file_sha256.as_deref(),
+        replace_default_backup_password.unwrap_or(false),
     )?;
-    sync_desktop_shell(&app, &state, res.bootstrap.theme);
+    if res.bootstrap.unlocked {
+        sync_desktop_shell(&app, &state, res.bootstrap.theme);
+        let _ = app.emit("abacus://theme-changed", res.bootstrap.theme);
+        let _ = app.emit("abacus://ledger-changed", ());
+    }
     Ok(res)
 }
 
@@ -569,8 +832,32 @@ pub fn pick_save_csv_file(default_name: String) -> Option<String> {
 // ---------- P7 Recurring Expenses, Reminders & Desktop Window Commands ----------
 
 #[tauri::command]
-pub fn get_recurring_view(state: State<'_, AppComposition>) -> Result<RecurringView, IpcError> {
-    state.get_recurring_view()
+pub fn get_recurring_view(
+    state: State<'_, AppComposition>,
+    pending_limit: Option<u32>,
+    pending_offset: Option<u32>,
+    rules_keyword: Option<String>,
+    rules_limit: Option<u32>,
+    rules_offset: Option<u32>,
+) -> Result<RecurringView, IpcError> {
+    state.get_recurring_view_paged(
+        pending_limit,
+        pending_offset,
+        rules_keyword,
+        rules_limit,
+        rules_offset,
+    )
+}
+
+#[tauri::command]
+pub fn catchup_recurring_rule_history(
+    app: AppHandle,
+    state: State<'_, AppComposition>,
+    rule_id: String,
+) -> Result<MaintenanceReportDto, IpcError> {
+    let report = state.catchup_recurring_rule_history(&rule_id)?;
+    let _ = app.emit("abacus://ledger-changed", ());
+    Ok(report)
 }
 
 #[tauri::command]
@@ -585,11 +872,22 @@ pub fn create_recurring_rule(
 }
 
 #[tauri::command]
+pub fn preview_update_recurring_rule(
+    state: State<'_, AppComposition>,
+    req: PreviewUpdateRecurringRuleRequest,
+) -> Result<UpdateRecurringRulePreviewDto, IpcError> {
+    state.preview_update_recurring_rule(req)
+}
+
+#[tauri::command]
 pub fn update_recurring_rule(
+    app: AppHandle,
     state: State<'_, AppComposition>,
     req: UpdateRecurringRuleRequest,
 ) -> Result<RecurringRuleDto, IpcError> {
-    state.update_recurring_rule(req)
+    let dto = state.update_recurring_rule(req)?;
+    let _ = app.emit("abacus://ledger-changed", ());
+    Ok(dto)
 }
 
 #[tauri::command]

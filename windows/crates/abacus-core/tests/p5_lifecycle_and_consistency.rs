@@ -479,6 +479,8 @@ fn scenario_e_retroactive_expense_clawback_and_w16_archived_guards() {
             name: "八月餐饮".into(),
             amount: yuan("50.00"),
             range: DateRange::new(date("2026-08-01"), date("2026-09-30")).unwrap(),
+            unlink_out_of_range_expense_ids: vec![],
+            confirm_keep_out_of_range_expenses: false,
             recorded_at: BASE_TS,
         },
         sep_today,
@@ -675,6 +677,7 @@ fn edit_soft_delete_restore_and_deidentified_purge() {
             group_id: "grp-e1".into(),
             today: sep_today,
             replacement_selections: BTreeMap::new(),
+            unlink_deleted_budgets: false,
             recorded_at: BASE_TS + 20,
         }),
     );
@@ -700,6 +703,7 @@ fn edit_soft_delete_restore_and_deidentified_purge() {
         &LedgerCommand::PurgeTrashGroup(PurgeTrashGroupInput {
             operation_id: "op-purge-e1".into(),
             group_id: "grp-e1-2".into(),
+            evacuate_to_pool_id: None,
             purged_at: BASE_TS + 40,
         }),
     );
@@ -720,6 +724,8 @@ fn edit_soft_delete_restore_and_deidentified_purge() {
                 name: "绝密九月预算新名".into(),
                 amount: yuan("200.00"),
                 range: sep_range,
+                unlink_out_of_range_expense_ids: vec![],
+                confirm_keep_out_of_range_expenses: false,
                 recorded_at: BASE_TS + 45,
             },
             today: sep_today,
@@ -731,14 +737,24 @@ fn edit_soft_delete_restore_and_deidentified_purge() {
             operation_id: "op-del-b".into(),
             group_id: "grp-b".into(),
             budget_id: "b1".into(),
+            evacuate_to_pool_id: Some("pool-unallocated".into()),
             deleted_at: BASE_TS + 50,
         }),
+    );
+    assert_eq!(
+        compute_pool_balance("pool-b1", &snap.postings).unwrap(),
+        Money::ZERO
+    );
+    assert_eq!(
+        compute_pool_balance("pool-unallocated", &snap.postings).unwrap(),
+        yuan("200.00")
     );
     snap = apply(
         snap,
         &LedgerCommand::PurgeTrashGroup(PurgeTrashGroupInput {
             operation_id: "op-purge-b".into(),
             group_id: "grp-b".into(),
+            evacuate_to_pool_id: None,
             purged_at: BASE_TS + 60,
         }),
     );
@@ -1049,6 +1065,7 @@ fn randomized_sequence_full_recomputation_consistency_property() {
                         group_id: g.group_id.clone(),
                         today: sep_today,
                         replacement_selections: BTreeMap::new(),
+                        unlink_deleted_budgets: false,
                         recorded_at: now,
                     })
                 }),

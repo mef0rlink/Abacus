@@ -1,10 +1,14 @@
 import type {
   BackupFileEntry,
+  BackupPreviewDto,
   BackupSummary,
   BootstrapState,
   BudgetChangesPageView,
+  BudgetDeletePreviewDto,
+  BudgetOptionsPageView,
   BudgetsView,
   CategoriesView,
+  CategoryOptionsPageView,
   CommitResult,
   CompleteOnboardingRequest,
   CreateBudgetRequest,
@@ -12,6 +16,7 @@ import type {
   ExtendBudgetRequest,
   FundsView,
   IncomeRequest,
+  InteractiveSaveOutcomeDto,
   IpcError,
   LedgerFilter,
   LedgerListView,
@@ -19,8 +24,11 @@ import type {
   MissedExpensesView,
   MutationImpactPreviewDto,
   OverviewView,
+  PoolOptionsPageView,
   PreparedMutationDto,
   PreviewRecoveryRequest,
+  PreviewUpdateRecurringRuleRequest,
+  PurgeTrashGroupPreviewDto,
   QuickEntryMetaView,
   RecoverFundsRequest,
   RecoveryPreviewDto,
@@ -44,7 +52,9 @@ import type {
   UnlockAttemptResult,
   UnlockFlowState,
   UnlockMethod,
+  UpdateBudgetPreviewDto,
   UpdateBudgetRequest,
+  UpdateRecurringRulePreviewDto,
   UpdateRecurringRuleRequest,
   UpdateTransactionPayloadRequest,
   UpdateTransactionRequest,
@@ -224,12 +234,22 @@ export function formatIpcError(err: unknown): string {
       return "Windows Hello 已暂时锁定，请使用主密码或恢复密钥。";
     case "MISSING_DATABASE":
       return "主数据库文件缺失，已拒绝自动新建空库，请从加密备份恢复。";
+    case "CORRUPT_DATABASE":
+      return "主数据库文件异常或为空，已拒绝自动新建空账并保留现场，请从加密备份恢复。";
     case "INVALID_BACKUP":
       return "备份文件无效、已损坏或未通过完整性校验。";
     case "BACKUP_INCOMPATIBLE":
       return "备份版本高于当前应用支持的版本，已拒绝降级恢复。";
     case "BACKUP_DIRECTORY_UNAVAILABLE":
       return "备份目录不存在或不可访问。";
+    case "BACKUP_FILE_CHANGED":
+      return "备份文件已变更，与已预览内容不一致，请重新验证并预览后再恢复。";
+    case "BUDGET_HAS_POSITIVE_BALANCE":
+      return "该预算仍有剩余正余额，请先选择目标资金池迁出后再继续删除或清理。";
+    case "BUDGET_DELETED":
+      return "关联预算已删除，请先解绑失效预算或恢复该预算。";
+    case "BUDGET_OUT_OF_RANGE_EXPENSES":
+      return "修改后的预算周期之外仍有已关联支出，请在预览中确认解绑或保留后再保存。";
     case "RECURRING_RULE_NOT_FOUND":
       return "未找到对应的周期支出规则。";
     case "RECURRING_OCCURRENCE_NOT_FOUND":
@@ -241,6 +261,13 @@ export function formatIpcError(err: unknown): string {
     case "IPC_UNAVAILABLE":
       return rawMessage;
     default:
+      if (
+        /ambiguous column|no such (?:table|column)|sqlite_|syntax error|near "|rusqlite|constraint failed|database disk image/i.test(
+          rawMessage,
+        )
+      ) {
+        return "本地账本读写异常，请重试或重新打开应用；若问题持续请检查最近备份。";
+      }
       return rawMessage || "操作失败，请重试。";
   }
 }
@@ -263,7 +290,11 @@ export const ipc = {
       limit,
       offset,
     }),
-  getBudgetsView: () => invokeCommand<BudgetsView>("get_budgets_view"),
+  getBudgetsView: (
+    keyword: string | null = null,
+    limit: number | null = null,
+    offset: number | null = null,
+  ) => invokeCommand<BudgetsView>("get_budgets_view", { keyword, limit, offset }),
   getBudgetChanges: (budgetId: string, limit: number, offset: number) =>
     invokeCommand<BudgetChangesPageView>("get_budget_changes", {
       budgetId,
@@ -276,17 +307,86 @@ export const ipc = {
     budgetId: string,
     windowStart: string | null = null,
     windowEnd: string | null = null,
+    limit: number | null = null,
+    offset: number | null = null,
   ) =>
     invokeCommand<MissedExpensesView>("get_missed_expenses_for_budget", {
       budgetId,
       windowStart,
       windowEnd,
+      limit,
+      offset,
     }),
-  getTrashView: () => invokeCommand<TrashView>("get_trash_view"),
-  getCategoriesView: () => invokeCommand<CategoriesView>("get_categories_view"),
-  getQuickEntryMeta: (selectedExpenseId: string | null = null) =>
-    invokeCommand<QuickEntryMetaView>("get_quick_entry_meta", { selectedExpenseId }),
-  getFundsView: () => invokeCommand<FundsView>("get_funds_view"),
+  previewUpdateBudget: (budgetId: string, startDate: string, endDate: string) =>
+    invokeCommand<UpdateBudgetPreviewDto>("preview_update_budget", {
+      req: { budget_id: budgetId, start_date: startDate, end_date: endDate },
+    }),
+  getTrashView: (limit: number | null = null, offset: number | null = null) =>
+    invokeCommand<TrashView>("get_trash_view", { limit, offset }),
+  getCategoriesView: (
+    keyword: string | null = null,
+    limit: number | null = null,
+    offset: number | null = null,
+  ) => invokeCommand<CategoriesView>("get_categories_view", { keyword, limit, offset }),
+  getCategoryOptions: (
+    keyword: string | null = null,
+    limit: number | null = null,
+    offset: number | null = null,
+    selectedIds: string[] = [],
+  ) =>
+    invokeCommand<CategoryOptionsPageView>("get_category_options", {
+      keyword,
+      limit,
+      offset,
+      selectedIds,
+    }),
+  getBudgetOptions: (
+    keyword: string | null = null,
+    includeArchived = true,
+    limit: number | null = null,
+    offset: number | null = null,
+    selectedBudgetIds: string[] = [],
+    selectedPoolIds: string[] = [],
+  ) =>
+    invokeCommand<BudgetOptionsPageView>("get_budget_options", {
+      keyword,
+      includeArchived,
+      limit,
+      offset,
+      selectedBudgetIds,
+      selectedPoolIds,
+    }),
+  getQuickEntryMeta: (
+    selectedExpenseId: string | null = null,
+    selectedCategoryId: string | null = null,
+    selectedBudgetIds: string[] = [],
+    selectedPoolIds: string[] = [],
+  ) =>
+    invokeCommand<QuickEntryMetaView>("get_quick_entry_meta", {
+      selectedExpenseId,
+      selectedCategoryId,
+      selectedBudgetIds,
+      selectedPoolIds,
+    }),
+  getFundsView: (
+    keyword: string | null = null,
+    limit: number | null = null,
+    offset: number | null = null,
+  ) => invokeCommand<FundsView>("get_funds_view", { keyword, limit, offset }),
+  getPoolOptions: (
+    keyword: string | null = null,
+    includeArchived = true,
+    limit: number | null = null,
+    offset: number | null = null,
+    selectedPoolIds: string[] = [],
+  ) =>
+    invokeCommand<PoolOptionsPageView>("get_pool_options", {
+      keyword,
+      includeArchived,
+      limit,
+      offset,
+      selectedPoolIds,
+    }),
   previewFundRecovery: (req: PreviewRecoveryRequest) =>
     invokeCommand<RecoveryPreviewDto>("preview_fund_recovery", { req }),
   previewExtendBudget: (budgetId: string, newEndDate: string) =>
@@ -346,15 +446,27 @@ export const ipc = {
         expected_revision: expectedRevision,
       },
     }),
-  prepareSoftDeleteBudget: (budgetId: string, expectedRevision: number | null = null) =>
+  previewSoftDeleteBudget: (budgetId: string) =>
+    invokeCommand<BudgetDeletePreviewDto>("preview_soft_delete_budget", { budgetId }),
+  prepareSoftDeleteBudget: (
+    budgetId: string,
+    expectedRevision: number | null = null,
+    evacuateToPoolId: string | null = null,
+  ) =>
     invokeCommand<PreparedMutationDto>("prepare_soft_delete_budget", {
-      req: { budget_id: budgetId, expected_revision: expectedRevision },
+      req: {
+        budget_id: budgetId,
+        expected_revision: expectedRevision,
+        evacuate_to_pool_id: evacuateToPoolId,
+      },
     }),
   prepareRestoreTrashGroup: (req: RestoreTrashGroupRequest) =>
     invokeCommand<PreparedMutationDto>("prepare_restore_trash_group", { req }),
-  preparePurgeTrashGroup: (groupId: string) =>
+  previewPurgeTrashGroup: (groupId: string) =>
+    invokeCommand<PurgeTrashGroupPreviewDto>("preview_purge_trash_group", { groupId }),
+  preparePurgeTrashGroup: (groupId: string, evacuateToPoolId: string | null = null) =>
     invokeCommand<PreparedMutationDto>("prepare_purge_trash_group", {
-      req: { group_id: groupId },
+      req: { group_id: groupId, evacuate_to_pool_id: evacuateToPoolId },
     }),
   prepareCreateCategory: (name: string) =>
     invokeCommand<PreparedMutationDto>("prepare_create_category", {
@@ -381,6 +493,51 @@ export const ipc = {
       planToken,
       idempotencyKey,
       confirmed,
+    }),
+  saveExpense: (req: ExpenseRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_expense", { req, idempotencyKey }),
+  saveExpenseRetroactive: (req: RetroactiveExpenseRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_expense_retroactive", {
+      req,
+      idempotencyKey,
+    }),
+  saveIncome: (req: IncomeRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_income", { req, idempotencyKey }),
+  saveRefund: (req: RefundRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_refund", { req, idempotencyKey }),
+  saveCreateBudget: (req: CreateBudgetRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_create_budget", { req, idempotencyKey }),
+  saveUpdateBudget: (req: UpdateBudgetRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_update_budget", { req, idempotencyKey }),
+  saveTransferFunds: (req: TransferFundsRequest, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_transfer_funds", { req, idempotencyKey }),
+  saveCreateCategory: (name: string, idempotencyKey: string) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_create_category", {
+      req: { name },
+      idempotencyKey,
+    }),
+  saveRenameCategory: (
+    categoryId: string,
+    newName: string,
+    expectedRevision: number | null,
+    idempotencyKey: string,
+  ) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_rename_category", {
+      req: {
+        category_id: categoryId,
+        new_name: newName,
+        expected_revision: expectedRevision,
+      },
+      idempotencyKey,
+    }),
+  saveDeleteCategory: (
+    categoryId: string,
+    expectedRevision: number | null,
+    idempotencyKey: string,
+  ) =>
+    invokeCommand<InteractiveSaveOutcomeDto>("save_delete_category", {
+      req: { category_id: categoryId, expected_revision: expectedRevision },
+      idempotencyKey,
     }),
   generateOnboardingRecoveryKey: () =>
     invokeCommand<string>("generate_onboarding_recovery_key"),
@@ -416,18 +573,22 @@ export const ipc = {
   listDirectoryBackups: (dirPath: string) =>
     invokeCommand<BackupFileEntry[]>("list_directory_backups", { dirPath }),
   previewBackup: (backupPath: string, backupPassword: string) =>
-    invokeCommand<BackupSummary>("preview_backup", { backupPath, backupPassword }),
+    invokeCommand<BackupPreviewDto>("preview_backup", { backupPath, backupPassword }),
   restoreFromBackup: (
     backupPath: string,
     backupPassword: string,
     newApplicationPassword: string,
     enableWindowsHello: boolean,
+    expectedFileSha256: string | null = null,
+    replaceDefaultBackupPassword = false,
   ) =>
     invokeCommand<RestoreResultDto>("restore_from_backup", {
       backupPath,
       backupPassword,
       newApplicationPassword,
       enableWindowsHello,
+      expectedFileSha256,
+      replaceDefaultBackupPassword,
     }),
   exportCsv: (destinationPath: string) =>
     invokeCommand<number>("export_csv", { destinationPath }),
@@ -437,9 +598,26 @@ export const ipc = {
     invokeCommand<string | null>("pick_save_backup_file", { defaultName }),
   pickSaveCsvFile: (defaultName: string) =>
     invokeCommand<string | null>("pick_save_csv_file", { defaultName }),
-  getRecurringView: () => invokeCommand<RecurringView>("get_recurring_view"),
+  getRecurringView: (
+    pendingLimit: number | null = null,
+    pendingOffset: number | null = null,
+    rulesKeyword: string | null = null,
+    rulesLimit: number | null = null,
+    rulesOffset: number | null = null,
+  ) =>
+    invokeCommand<RecurringView>("get_recurring_view", {
+      pendingLimit,
+      pendingOffset,
+      rulesKeyword,
+      rulesLimit,
+      rulesOffset,
+    }),
+  catchupRecurringRuleHistory: (ruleId: string) =>
+    invokeCommand<MaintenanceReportDto>("catchup_recurring_rule_history", { ruleId }),
   createRecurringRule: (req: RecurringRuleRequest) =>
     invokeCommand<RecurringRuleDto>("create_recurring_rule", { req }),
+  previewUpdateRecurringRule: (req: PreviewUpdateRecurringRuleRequest) =>
+    invokeCommand<UpdateRecurringRulePreviewDto>("preview_update_recurring_rule", { req }),
   updateRecurringRule: (req: UpdateRecurringRuleRequest) =>
     invokeCommand<RecurringRuleDto>("update_recurring_rule", { req }),
   toggleRecurringRule: (ruleId: string, isEnabled: boolean) =>
@@ -450,12 +628,14 @@ export const ipc = {
     occurrenceId: string,
     budgetIdsOverride: string[] | null = null,
     expectedRevision: number | null = null,
+    expectedRuleFingerprint: string | null = null,
   ) =>
     invokeCommand<PreparedMutationDto>("prepare_confirm_recurring_occurrence", {
       req: {
         occurrence_id: occurrenceId,
         budget_ids_override: budgetIdsOverride,
         expected_revision: expectedRevision,
+        expected_rule_fingerprint: expectedRuleFingerprint,
       },
     }),
   skipRecurringOccurrence: (occurrenceId: string) =>

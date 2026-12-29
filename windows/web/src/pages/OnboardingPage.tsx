@@ -4,6 +4,7 @@ import { BrandLogo, IconShield } from "../components/SvgIcons";
 import { formatIpcError, ipc } from "../ipc/client";
 import type { BootstrapState, CompleteOnboardingRequest, ThemeMode } from "../ipc/types";
 import { applyThemeToDocument } from "../state/store";
+import { parsePositiveYuanToCents } from "../utils/format";
 
 interface OnboardingPageProps {
   biometricAvailable: boolean;
@@ -61,6 +62,8 @@ export function OnboardingPage({
   const [newAppPassword, setNewAppPassword] = useState("");
   const [restoring, setRestoring] = useState(false);
   const [restoredRecoveryKey, setRestoredRecoveryKey] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [launchAuthReset, setLaunchAuthReset] = useState(false);
   const [pendingRestoreBoot, setPendingRestoreBoot] = useState<BootstrapState | null>(null);
 
   useEffect(() => {
@@ -93,7 +96,23 @@ export function OnboardingPage({
 
   async function handleFinish(): Promise<void> {
     setLocalError(null);
-    const hasBudget = firstBudgetName.trim() !== "" && firstBudgetYuan.trim() !== "";
+    const trimmedName = firstBudgetName.trim();
+    const trimmedYuan = firstBudgetYuan.trim();
+    const hasAnyBudgetInput = trimmedName !== "" || trimmedYuan !== "";
+    if (hasAnyBudgetInput) {
+      if (!trimmedName) {
+        setLocalError("请填写首个预算名称，或同时留空名称与金额以跳过。");
+        return;
+      }
+      if (parsePositiveYuanToCents(trimmedYuan) === null) {
+        setLocalError("首个预算金额必须为大于 0 且最多两位小数的有效金额（不超过 1,000 亿元）。");
+        return;
+      }
+      if (!firstBudgetStart || !firstBudgetEnd || firstBudgetStart > firstBudgetEnd) {
+        setLocalError("首个预算开始日期不能晚于结束日期。");
+        return;
+      }
+    }
     try {
       await onComplete({
         password,
@@ -104,10 +123,10 @@ export function OnboardingPage({
         empty_day_reminder_enabled: emptyDayReminder,
         reminder_hour: 21,
         reminder_minute: 0,
-        first_budget: hasBudget
+        first_budget: hasAnyBudgetInput
           ? {
-              name: firstBudgetName.trim(),
-              amount_yuan: firstBudgetYuan.trim(),
+              name: trimmedName,
+              amount_yuan: trimmedYuan,
               start_date: firstBudgetStart,
               end_date: firstBudgetEnd,
             }
@@ -137,6 +156,8 @@ export function OnboardingPage({
         enableHello && biometricAvailable,
       );
       setRestoredRecoveryKey(res.new_recovery_key);
+      setImportWarnings(res.import_warnings ?? []);
+      setLaunchAuthReset(Boolean(res.launch_auth_reset_to_required));
       setPendingRestoreBoot(res.bootstrap);
     } catch (err) {
       setLocalError(formatIpcError(err));
@@ -162,12 +183,30 @@ export function OnboardingPage({
           <h1 class="title">恢复完成，请保存新恢复密钥</h1>
           <p class="muted-text">新代次已生成独立密钥信封，请妥善保存以下 58 位恢复密钥：</p>
           <div class="recovery-key-box">{restoredRecoveryKey}</div>
+          {importWarnings.length > 0 && (
+            <div class="alert alert-warning path-wrap">
+              <div>跨端历史数据转换提示：</div>
+              {importWarnings.map((w, i) => (
+                <div key={i}>{`· ${w}`}</div>
+              ))}
+            </div>
+          )}
+          {launchAuthReset && (
+            <div class="alert alert-info">
+              为与本设备当前安全状态一致，已将“每次启动要求解锁”重置为开启；如需免解锁启动，请在进入账本后前往“设置”重新调整。
+            </div>
+          )}
+          {!pendingRestoreBoot.unlocked && (
+            <div class="alert alert-warning">
+              恢复已完成；由于恢复期间收到锁定请求，当前会话保持锁定。请先保存新恢复密钥，再返回解锁。
+            </div>
+          )}
           <button
             type="button"
             class="btn btn-primary"
             onClick={() => void onRestored(pendingRestoreBoot)}
           >
-            进入账本
+            {pendingRestoreBoot.unlocked ? "进入账本" : "我已保存，前往解锁"}
           </button>
         </div>
       </main>

@@ -1,22 +1,102 @@
-/**
- * Pure integer-cents formatting helpers (zero floating-point arithmetic).
- */
+import type { BudgetSummaryDto, ExactCents } from "../ipc/types";
 
-export function formatYuan(cents: number, withSymbol = true): string {
-  const safe = Number.isFinite(cents) ? Math.trunc(cents) : 0;
-  const negative = safe < 0;
-  const abs = negative ? -safe : safe;
-  const yuan = Math.trunc(abs / 100);
-  const fen = abs % 100;
-  const yuanText = addThousandsSeparator(String(yuan));
-  const fenText = fen < 10 ? `0${fen}` : String(fen);
+/**
+ * Pure BigInt integer-cents helpers (zero floating-point arithmetic, lossless beyond 2^53 - 1).
+ */
+export function toBigIntCents(cents: ExactCents | bigint): bigint {
+  if (typeof cents === "bigint") return cents;
+  if (typeof cents === "string") {
+    const trimmed = cents.trim();
+    if (/^[+-]?\d+$/.test(trimmed)) {
+      return BigInt(trimmed);
+    }
+    return 0n;
+  }
+  return Number.isFinite(cents) ? BigInt(Math.trunc(cents)) : 0n;
+}
+
+export function negateCents(cents: ExactCents | bigint): bigint {
+  return -toBigIntCents(cents);
+}
+
+export function absCents(cents: ExactCents | bigint): bigint {
+  const v = toBigIntCents(cents);
+  return v < 0n ? -v : v;
+}
+
+export function isNegativeCents(cents: ExactCents | bigint): boolean {
+  return toBigIntCents(cents) < 0n;
+}
+
+export function isPositiveCents(cents: ExactCents | bigint): boolean {
+  return toBigIntCents(cents) > 0n;
+}
+
+export function isZeroCents(cents: ExactCents | bigint): boolean {
+  return toBigIntCents(cents) === 0n;
+}
+
+export function compareCents(a: ExactCents | bigint, b: ExactCents | bigint): number {
+  const ba = toBigIntCents(a);
+  const bb = toBigIntCents(b);
+  return ba < bb ? -1 : ba > bb ? 1 : 0;
+}
+
+export function maxCents(a: ExactCents | bigint, b: ExactCents | bigint): bigint {
+  const ba = toBigIntCents(a);
+  const bb = toBigIntCents(b);
+  return ba >= bb ? ba : bb;
+}
+
+export function formatYuan(cents: ExactCents | bigint, withSymbol = true): string {
+  const val = toBigIntCents(cents);
+  const negative = val < 0n;
+  const abs = negative ? -val : val;
+  const yuan = abs / 100n;
+  const fen = abs % 100n;
+  const yuanText = addThousandsSeparator(yuan.toString());
+  const fenText = fen < 10n ? `0${fen.toString()}` : fen.toString();
   const prefix = negative ? "-" : "";
   const symbol = withSymbol ? "¥" : "";
   return `${prefix}${symbol}${yuanText}.${fenText}`;
 }
 
-export function formatPlainYuan(cents: number): string {
+export function formatPlainYuan(cents: ExactCents | bigint): string {
   return formatYuan(cents, false).replaceAll(",", "");
+}
+
+/**
+ * R26: Disambiguates duplicate same-name same-period budgets in dropdowns and selection cards.
+ * - Unique `(name, start_date, end_date)` keeps the concise `名称（起~止 · 状态）`.
+ * - Colliding `(name, start_date, end_date)` appends `额度` & `余额`.
+ * - If still colliding, appends a short `#ID` suffix.
+ */
+export function formatBudgetOptionLabel(
+  budget: Pick<BudgetSummaryDto, "id" | "name" | "start_date" | "end_date" | "status" | "amount_cents" | "balance_cents">,
+  allBudgets: ReadonlyArray<Pick<BudgetSummaryDto, "id" | "name" | "start_date" | "end_date" | "amount_cents" | "balance_cents">>,
+  prefix = "",
+): string {
+  const base = `${prefix}${budget.name}（${budget.start_date}~${budget.end_date} · ${formatBudgetStatusLabel(budget.status)}）`;
+  const sameNamePeriod = allBudgets.filter(
+    (other) =>
+      other.name === budget.name &&
+      other.start_date === budget.start_date &&
+      other.end_date === budget.end_date,
+  );
+  if (sameNamePeriod.length <= 1) {
+    return base;
+  }
+  const withAmounts = `${prefix}${budget.name}（${budget.start_date}~${budget.end_date} · ${formatBudgetStatusLabel(budget.status)} · 额度 ${formatYuan(budget.amount_cents)} · 余额 ${formatYuan(budget.balance_cents)}）`;
+  const sameAmounts = sameNamePeriod.filter(
+    (other) =>
+      toBigIntCents(other.amount_cents) === toBigIntCents(budget.amount_cents) &&
+      toBigIntCents(other.balance_cents) === toBigIntCents(budget.balance_cents),
+  );
+  if (sameAmounts.length <= 1) {
+    return withAmounts;
+  }
+  const shortId = budget.id.slice(-6);
+  return `${prefix}${budget.name}（${budget.start_date}~${budget.end_date} · ${formatBudgetStatusLabel(budget.status)} · 额度 ${formatYuan(budget.amount_cents)} · 余额 ${formatYuan(budget.balance_cents)} · #${shortId}）`;
 }
 
 function addThousandsSeparator(digits: string): string {

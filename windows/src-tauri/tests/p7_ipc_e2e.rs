@@ -104,10 +104,11 @@ fn imp001_recurring_catchup_idempotency_and_overdraft_pending() {
             budget_ids: vec![b_id.clone()],
             note: "美式".to_owned(),
             is_enabled: true,
+            idempotency_key: None,
         })
         .unwrap();
 
-    let view1 = comp.get_recurring_view().unwrap();
+    let view1 = comp.get_recurring_view(None, None).unwrap();
     assert_eq!(view1.recent_occurrences.len(), 1);
     assert_eq!(view1.pending_occurrences.len(), 2);
     assert!(view1.pending_occurrences[0]
@@ -130,6 +131,7 @@ fn imp001_recurring_catchup_idempotency_and_overdraft_pending() {
             occurrence_id: occ_id.clone(),
             budget_ids_override: None,
             expected_revision: None,
+            expected_rule_fingerprint: None,
         })
         .unwrap();
     assert!(prep.requires_confirmation);
@@ -140,7 +142,7 @@ fn imp001_recurring_catchup_idempotency_and_overdraft_pending() {
     comp.skip_recurring_occurrence(&view1.pending_occurrences[1].id)
         .unwrap();
 
-    let view2 = comp.get_recurring_view().unwrap();
+    let view2 = comp.get_recurring_view(None, None).unwrap();
     assert!(view2.pending_occurrences.is_empty());
     assert_eq!(view2.recent_occurrences.len(), 3);
 }
@@ -294,6 +296,8 @@ fn w03_lost_receipt_retry_and_w04_optimistic_budget_edit_conflict() {
             amount_yuan: "200.00".to_owned(),
             start_date: "2026-09-01".to_owned(),
             end_date: "2026-09-30".to_owned(),
+            unlink_out_of_range_expense_ids: vec![],
+            confirm_keep_out_of_range_expenses: false,
             expected_revision: Some(rev_b),
         })
         .unwrap();
@@ -307,6 +311,8 @@ fn w03_lost_receipt_retry_and_w04_optimistic_budget_edit_conflict() {
             amount_yuan: "100.00".to_owned(),
             start_date: "2026-09-01".to_owned(),
             end_date: "2026-09-30".to_owned(),
+            unlink_out_of_range_expense_ids: vec![],
+            confirm_keep_out_of_range_expenses: false,
             expected_revision: Some(rev_b),
         })
         .unwrap_err();
@@ -478,10 +484,14 @@ fn full_regression_scenarios_a_through_i() {
             budget_ids: vec![],
             note: "固定宽带".to_owned(),
             is_enabled: true,
+            idempotency_key: None,
         })
         .unwrap();
     assert_eq!(
-        comp.get_recurring_view().unwrap().pending_occurrences.len(),
+        comp.get_recurring_view(None, None)
+            .unwrap()
+            .pending_occurrences
+            .len(),
         1
     );
 }

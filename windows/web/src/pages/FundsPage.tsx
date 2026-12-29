@@ -1,32 +1,48 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
+import { ListPaginationBar } from "../components/ListPaginationBar";
+import { BoundedPoolSelect } from "../components/OptionPickers";
 import { IconTransfer } from "../components/SvgIcons";
 import { formatIpcError, ipc } from "../ipc/client";
-import type { FundsView, TransferHistoryItemDto } from "../ipc/types";
+import type { FundsView, PoolSummaryDto, TransferHistoryItemDto } from "../ipc/types";
 import {
   formatPlainYuan,
   formatYuan,
   generateIdempotencyKey,
+  isNegativeCents,
+  isPositiveCents,
 } from "../utils/format";
-import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
+import { RetryIntentCache, submitSingleStepWithRetry } from "../utils/retryIntent";
 
 interface FundsPageProps {
   data: FundsView | null;
+  poolsKeyword?: string;
   loading: boolean;
   error: string | null;
+  onPoolsQueryChange?: (keyword: string, offset: number) => void;
   onRefresh: () => Promise<void>;
   onStartRecovery: (transfer: TransferHistoryItemDto) => void;
 }
 
 export function FundsPage({
   data,
+  poolsKeyword = "",
   loading,
   error,
+  onPoolsQueryChange,
   onRefresh,
   onStartRecovery,
 }: FundsPageProps) {
   const [fromPoolId, setFromPoolId] = useState("");
   const [toPoolId, setToPoolId] = useState("");
+  const [knownPoolsById, setKnownPoolsById] = useState<Map<string, PoolSummaryDto>>(
+    () => new Map(),
+  );
+  const [transferSeed, setTransferSeed] = useState<{
+    items: PoolSummaryDto[];
+    totalCount: number;
+    hasMore: boolean;
+  } | null>(null);
   const [amountYuan, setAmountYuan] = useState("");
   const [transferError, setTransferError] = useState<string | null>(null);
   const [transferSuccess, setTransferSuccess] = useState<string | null>(null);
@@ -43,22 +59,60 @@ export function FundsPage({
   }, []);
 
   useEffect(() => {
-    if (!data || data.pools.length === 0) return;
-    const transferable = data.pools.filter((p) => !p.is_archived);
-    if (transferable.length === 0) return;
-    setFromPoolId((prev) =>
-      prev && transferable.some((p) => p.id === prev) ? prev : data.unallocated_pool_id,
-    );
-    setToPoolId((prev) =>
-      prev && transferable.some((p) => p.id === prev) ? prev : data.savings_pool_id,
-    );
-  }, [data]);
+    if (!data) return;
+    setKnownPoolsById((prev) => {
+      const next = new Map(prev);
+      for (const p of data.singleton_pools ?? []) next.set(p.id, p);
+      for (const p of data.pools) next.set(p.id, p);
+      return next;
+    });
+    setFromPoolId((prev) => prev || data.unallocated_pool_id);
+    setToPoolId((prev) => prev || data.savings_pool_id);
+    const total = data.pools_total_count ?? data.pools.length;
+    const offset = data.pools_offset ?? 0;
+    const hasMore = data.pools_has_more ?? false;
+    if ((poolsKeyword.trim() === "" && offset === 0) || transferSeed === null) {
+      setTransferSeed({ items: data.pools, totalCount: total, hasMore });
+    }
+  }, [data, poolsKeyword]);
 
-  const transferablePools = data ? data.pools.filter((p) => !p.is_archived) : [];
-  const selectedFromPool = transferablePools.find((p) => p.id === fromPoolId);
+  const singletonPools =
+    data?.singleton_pools && data.singleton_pools.length > 0
+      ? data.singleton_pools
+      : data
+        ? data.pools.filter((p) => p.kind === "savings" || p.kind === "unallocated")
+        : [];
+  const selectedFromPool =
+    knownPoolsById.get(fromPoolId) ??
+    singletonPools.find((p) => p.id === fromPoolId) ??
+    data?.pools.find((p) => p.id === fromPoolId);
+  const poolsTotalCount = data?.pools_total_count ?? data?.pools.length ?? 0;
+  const poolsLimit = data?.pools_limit ?? 50;
+  const poolsOffset = data?.pools_offset ?? 0;
+  const poolsHasMore = data?.pools_has_more ?? false;
+  const seedItems = transferSeed?.items ?? data?.pools ?? [];
+  const seedTotalCount = transferSeed?.totalCount ?? poolsTotalCount;
+  const seedHasMore = transferSeed?.hasMore ?? poolsHasMore;
+  const lotFilterPools: Array<{ id: string; name: string }> = (() => {
+    const seen = new Set<string>();
+    const out: Array<{ id: string; name: string }> = [];
+    for (const p of singletonPools) {
+      if (!seen.has(p.id)) {
+        seen.add(p.id);
+        out.push({ id: p.id, name: p.name });
+      }
+    }
+    for (const l of data?.active_lots ?? []) {
+      if (!seen.has(l.pool_id)) {
+        seen.add(l.pool_id);
+        out.push({ id: l.pool_id, name: l.pool_name });
+      }
+    }
+    return out;
+  })();
 
   function fillMaxAvailable(): void {
-    if (!selectedFromPool || selectedFromPool.available_lot_cents <= 0) return;
+    if (!selectedFromPool || !isPositiveCents(selectedFromPool.available_lot_cents)) return;
     setAmountYuan(formatPlainYuan(selectedFromPool.available_lot_cents));
   }
 
@@ -69,16 +123,19 @@ export function FundsPage({
     setSubmitting(true);
     try {
       const trimmedAmount = amountYuan.trim();
-      await submitWithRetry({
+      await submitSingleStepWithRetry({
         cache: retryCacheRef.current,
         signature: `transfer:${fromPoolId}:${toPoolId}:${trimmedAmount}`,
         makeIdempotencyKey: () => generateIdempotencyKey("transfer"),
-        prepare: () =>
-          ipc.prepareTransferFunds({
-            from_pool_id: fromPoolId,
-            to_pool_id: toPoolId,
-            amount_yuan: trimmedAmount,
-          }),
+        execute: (key) =>
+          ipc.saveTransferFunds(
+            {
+              from_pool_id: fromPoolId,
+              to_pool_id: toPoolId,
+              amount_yuan: trimmedAmount,
+            },
+            key,
+          ),
         commit: async (dto, key, confirmed) => {
           await ipc.commitPlan(dto.plan_token, key, confirmed);
         },
@@ -174,31 +231,55 @@ export function FundsPage({
           <div class="form-grid-2">
             <label class="field">
               <span class="field-label">转出资金池</span>
-              <select
-                class="input"
+              <BoundedPoolSelect
+                ariaLabel="转出资金池"
                 value={fromPoolId}
-                onChange={(e) => setFromPoolId((e.currentTarget as HTMLSelectElement).value)}
-              >
-                {transferablePools.map((pool) => (
-                  <option key={pool.id} value={pool.id}>
-                    {`${pool.name}（可用 ${formatYuan(pool.available_lot_cents)}）`}
-                  </option>
-                ))}
-              </select>
+                onChange={setFromPoolId}
+                onSelectPool={(pool) => {
+                  if (!pool) return;
+                  setKnownPoolsById((prev) => {
+                    const next = new Map(prev);
+                    next.set(pool.id, pool);
+                    return next;
+                  });
+                }}
+                singletonPools={singletonPools}
+                initialItems={seedItems}
+                initialTotalCount={seedTotalCount}
+                initialHasMore={seedHasMore}
+                includeArchived={false}
+                refreshRevision={data.revision}
+                disabled={submitting}
+                formatOptionLabel={(pool) =>
+                  `${pool.name}（可用 ${formatYuan(pool.available_lot_cents)}）`
+                }
+              />
             </label>
             <label class="field">
               <span class="field-label">转入资金池</span>
-              <select
-                class="input"
+              <BoundedPoolSelect
+                ariaLabel="转入资金池"
                 value={toPoolId}
-                onChange={(e) => setToPoolId((e.currentTarget as HTMLSelectElement).value)}
-              >
-                {transferablePools.map((pool) => (
-                  <option key={pool.id} value={pool.id}>
-                    {`${pool.name}（余额 ${formatYuan(pool.balance_cents)}）`}
-                  </option>
-                ))}
-              </select>
+                onChange={setToPoolId}
+                onSelectPool={(pool) => {
+                  if (!pool) return;
+                  setKnownPoolsById((prev) => {
+                    const next = new Map(prev);
+                    next.set(pool.id, pool);
+                    return next;
+                  });
+                }}
+                singletonPools={singletonPools}
+                initialItems={seedItems}
+                initialTotalCount={seedTotalCount}
+                initialHasMore={seedHasMore}
+                includeArchived={false}
+                refreshRevision={data.revision}
+                disabled={submitting}
+                formatOptionLabel={(pool) =>
+                  `${pool.name}（余额 ${formatYuan(pool.balance_cents)}）`
+                }
+              />
             </label>
           </div>
 
@@ -219,7 +300,7 @@ export function FundsPage({
               type="button"
               class="btn btn-secondary"
               onClick={fillMaxAvailable}
-              disabled={!selectedFromPool || selectedFromPool.available_lot_cents <= 0}
+              disabled={!selectedFromPool || !isPositiveCents(selectedFromPool.available_lot_cents)}
             >
               全额转出
             </button>
@@ -232,7 +313,7 @@ export function FundsPage({
             <button
               type="submit"
               class="btn btn-primary"
-              disabled={submitting || transferablePools.length < 2}
+              disabled={submitting || !fromPoolId || !toPoolId}
             >
               {submitting ? "转移中…" : "确认转移"}
             </button>
@@ -242,31 +323,59 @@ export function FundsPage({
         <div class="panel">
           <div class="panel-header">
             <h2 class="panel-title">全部资金池状态</h2>
-            <span class="hint-text">{`共 ${data.pools.length} 个`}</span>
+            <span class="hint-text">{`共 ${poolsTotalCount} 个`}</span>
           </div>
+          {onPoolsQueryChange && (
+            <div class="option-picker-bar">
+              <input
+                type="text"
+                class="input input-compact option-picker-search"
+                aria-label="搜索资金池"
+                placeholder="按名称搜索资金池"
+                value={poolsKeyword}
+                onInput={(e) => onPoolsQueryChange((e.currentTarget as HTMLInputElement).value, 0)}
+              />
+            </div>
+          )}
           <div class="pool-status-list">
-            {data.pools.map((pool) => (
-              <div key={pool.id} class="pool-status-row">
-                <div class="pool-status-name">
-                  <span>{pool.name}</span>
-                  {pool.is_archived && (
-                    <span class="badge badge-status-archived">已到期</span>
-                  )}
-                  <span class="hint-text">{`${pool.active_lot_count} 个正片段`}</span>
+            {data.pools.length === 0 ? (
+              <div class="empty-inline">没有匹配的资金池。</div>
+            ) : (
+              data.pools.map((pool) => (
+                <div key={pool.id} class="pool-status-row">
+                  <div class="pool-status-name">
+                    <span>{pool.name}</span>
+                    {pool.is_archived && (
+                      <span class="badge badge-status-archived">已到期</span>
+                    )}
+                    <span class="hint-text">{`${pool.active_lot_count} 个正片段`}</span>
+                  </div>
+                  <div class="pool-status-metrics">
+                    <strong class={isNegativeCents(pool.balance_cents) ? "text-danger" : ""}>
+                      {formatYuan(pool.balance_cents)}
+                    </strong>
+                    {isPositiveCents(pool.deficit_cents) && (
+                      <span class="badge badge-danger">
+                        {`缺口 ${formatYuan(pool.deficit_cents)}`}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div class="pool-status-metrics">
-                  <strong class={pool.balance_cents < 0 ? "text-danger" : ""}>
-                    {formatYuan(pool.balance_cents)}
-                  </strong>
-                  {pool.deficit_cents > 0 && (
-                    <span class="badge badge-danger">
-                      {`缺口 ${formatYuan(pool.deficit_cents)}`}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
+          {onPoolsQueryChange && (
+            <ListPaginationBar
+              totalCount={poolsTotalCount}
+              itemCount={data.pools.length}
+              limit={poolsLimit}
+              offset={poolsOffset}
+              hasMore={poolsHasMore}
+              unit="个"
+              disabled={loading || submitting}
+              onPageChange={(nextOffset) => onPoolsQueryChange(poolsKeyword, nextOffset)}
+            />
+          )}
         </div>
       </div>
 
@@ -328,7 +437,7 @@ export function FundsPage({
             onChange={(e) => setLotPoolFilter((e.currentTarget as HTMLSelectElement).value)}
           >
             <option value="">全部资金池</option>
-            {data.pools.map((pool) => (
+            {lotFilterPools.map((pool) => (
               <option key={pool.id} value={pool.id}>
                 {pool.name}
               </option>

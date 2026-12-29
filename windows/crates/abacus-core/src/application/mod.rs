@@ -11,7 +11,7 @@ pub use reminder::{
     DAILY_REMINDER_TITLE, EMPTY_DAY_REMINDER_BODY, EMPTY_DAY_REMINDER_TITLE,
 };
 pub use security_settings::{AutoLockInterval, BackupFrequency, BackupSummary, SecuritySettings};
-pub use store_port::{CommitResult, LedgerStore};
+pub use store_port::{CommitResult, ExecuteOrPrepareResult, LedgerStore};
 pub use unlock_flow::{
     BiometricAvailability, BiometricOutcome, UnlockFlowState, UnlockMethod, MAX_BIOMETRIC_FAILURES,
 };
@@ -26,5 +26,5 @@ pub use view_state::{
     RecurringRuleDto, RecurringView, RefundableExpenseOptionDto, ReminderScheduleStatusDto,
     ReplacementCandidateDto, SameOriginLegDto, StatisticsGranularity, StatisticsTrendBucket,
     StatisticsView, ThemeMode, TransactionItemDto, TransferHistoryItemDto, TrashGroupItemDto,
-    TrashMemberSummaryDto, TrashView, TrendPointDto,
+    TrashMemberSummaryDto, TrashView, TrendPointDto, UpdateRecurringRulePreviewDto,
 };

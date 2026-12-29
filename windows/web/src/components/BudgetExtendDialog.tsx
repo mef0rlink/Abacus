@@ -12,8 +12,13 @@ import {
   addDaysIso,
   formatYuan,
   generateIdempotencyKey,
+  isPositiveCents,
 } from "../utils/format";
-import { RetryIntentCache, submitWithRetry } from "../utils/retryIntent";
+import {
+  commitConfirmedWithRetry,
+  RetryIntentCache,
+  submitWithRetry,
+} from "../utils/retryIntent";
 import { OverdraftConfirmDialog } from "./OverdraftConfirmDialog";
 import {
   isRecoverySelectionSatisfied,
@@ -35,7 +40,7 @@ export function BudgetExtendDialog({
   onClose,
   onCommitted,
 }: BudgetExtendDialogProps) {
-  const isArchived = budget.status === "archived" || budget.settled_carried_cents > 0;
+  const isArchived = budget.status === "archived" || isPositiveCents(budget.settled_carried_cents);
   const oldEnd = budget.end_date;
   const minNewEnd = isArchived
     ? today > oldEnd
@@ -111,6 +116,31 @@ export function BudgetExtendDialog({
     !submitting &&
     (!recovery || isRecoverySelectionSatisfied(recovery, selectedLots));
 
+const MISSED_PAGE_SIZE = 30;
+
+  async function loadMissedPage(offset: number): Promise<void> {
+    const windowStart = addDaysIso(oldEnd, 1);
+    const windowEnd = newEndDate < today ? newEndDate : today;
+    if (windowStart > windowEnd) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const missedRes = await ipc.getMissedExpensesForBudget(
+        budget.id,
+        windowStart,
+        windowEnd,
+        MISSED_PAGE_SIZE,
+        offset,
+      );
+      if (!mountedRef.current) return;
+      setMissed(missedRes);
+    } catch (err) {
+      if (mountedRef.current) setError(formatIpcError(err));
+    } finally {
+      if (mountedRef.current) setLoading(false);
+    }
+  }
+
   async function handleConfirmExtend(): Promise<void> {
     if (!preview || !canExtend) return;
     setSubmitting(true);
@@ -153,9 +183,11 @@ export function BudgetExtendDialog({
           budget.id,
           windowStart,
           windowEnd,
+          MISSED_PAGE_SIZE,
+          0,
         );
         if (!mountedRef.current) return;
-        if (missedRes.items.length > 0) {
+        if (missedRes.total_count > 0 || missedRes.items.length > 0) {
           setMissed(missedRes);
           setCheckedExpenseIds([]); // Strictly default unchecked!
           setStep(2);
@@ -226,11 +258,14 @@ export function BudgetExtendDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await ipc.commitPlan(
-        pendingAttachPlan.dto.plan_token,
-        pendingAttachPlan.idempotencyKey,
-        true,
-      );
+      await commitConfirmedWithRetry({
+        cache: retryCacheRef.current,
+        dto: pendingAttachPlan.dto,
+        idempotencyKey: pendingAttachPlan.idempotencyKey,
+        commit: async (dto, key, confirmed) => {
+          await ipc.commitPlan(dto.plan_token, key, confirmed);
+        },
+      });
       if (!mountedRef.current) return;
       setPendingAttachPlan(null);
       await onCommitted();
@@ -259,7 +294,7 @@ export function BudgetExtendDialog({
             <p class="page-subtitle">
               {step === 1
                 ? `原周期 ${budget.start_date} ~ ${budget.end_date}${
-                    budget.settled_carried_cents > 0
+                    isPositiveCents(budget.settled_carried_cents)
                       ? ` · 已结转储蓄 ${formatYuan(budget.settled_carried_cents)}`
                       : ""
                   }`
@@ -332,6 +367,32 @@ export function BudgetExtendDialog({
               </>
             ) : null}
 
+            {missed && missed.total_count > missed.limit && (
+              <div class="pagination-bar">
+                <span class="hint-text">
+                  {`共 ${missed.total_count} 笔 · 当前 ${missed.offset + 1}–${missed.offset + missed.items.length}`}
+                </span>
+                <div class="row-gap">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    disabled={loading || submitting || missed.offset === 0}
+                    onClick={() => void loadMissedPage(Math.max(0, missed.offset - missed.limit))}
+                  >
+                    上一页
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    disabled={loading || submitting || !missed.has_more}
+                    onClick={() => void loadMissedPage(missed.offset + missed.limit)}
+                  >
+                    下一页
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div class="modal-footer">
               <button type="button" class="btn btn-secondary" onClick={onClose} disabled={submitting}>
                 取消
@@ -393,6 +454,32 @@ export function BudgetExtendDialog({
               })}
             </div>
 
+            {missed && missed.total_count > missed.limit && (
+              <div class="pagination-bar">
+                <span class="hint-text">
+                  {`共 ${missed.total_count} 笔 · 当前 ${missed.offset + 1}–${missed.offset + missed.items.length}`}
+                </span>
+                <div class="row-gap">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    disabled={loading || submitting || missed.offset === 0}
+                    onClick={() => void loadMissedPage(Math.max(0, missed.offset - missed.limit))}
+                  >
+                    上一页
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    disabled={loading || submitting || !missed.has_more}
+                    onClick={() => void loadMissedPage(missed.offset + missed.limit)}
+                  >
+                    下一页
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div class="modal-footer">
               <button type="button" class="btn btn-secondary" onClick={onClose} disabled={submitting}>
                 暂不补入
@@ -420,6 +507,7 @@ export function BudgetExtendDialog({
           errorMessage={error}
           onCancel={() => {
             if (submitting) return;
+            retryCacheRef.current.clear();
             setPendingAttachPlan(null);
             setError(null);
           }}

@@ -27,6 +27,7 @@ interface ImpactConfirmDialogProps {
   prepare: (
     replacements: PoolReplacementsRequest[],
     expectedRevision: number,
+    unlinkDeletedBudgets?: boolean,
   ) => Promise<PreparedMutationDto>;
   idempotencyPrefix: string;
   onClose: () => void;
@@ -49,6 +50,7 @@ export function ImpactConfirmDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selections, setSelections] = useState<PoolLotSelections>({});
+  const [unlinkDeletedBudgets, setUnlinkDeletedBudgets] = useState(true);
   const mountedRef = useRef(true);
   const retryCacheRef = useRef(new RetryIntentCache());
 
@@ -85,9 +87,12 @@ export function ImpactConfirmDialog({
     if (!submitting) onClose();
   });
 
+  const hasInvalidBudgets =
+    !!preview && (preview.invalid_linked_budgets?.length ?? 0) > 0;
   const allSatisfied =
     !!preview &&
     preview.is_feasible &&
+    (!hasInvalidBudgets || unlinkDeletedBudgets) &&
     preview.recovery_previews.every((rp) =>
       isRecoverySelectionSatisfied(rp, selections[rp.target_pool_id]),
     );
@@ -103,13 +108,15 @@ export function ImpactConfirmDialog({
         prefix: idempotencyPrefix,
         rev: preview.revision,
         repls,
+        unlinkDeletedBudgets: hasInvalidBudgets && unlinkDeletedBudgets,
         userConfirmedOverdraft,
       });
       await submitWithRetry({
         cache: retryCacheRef.current,
         signature,
         makeIdempotencyKey: () => generateIdempotencyKey(idempotencyPrefix),
-        prepare: () => prepare(repls, preview.revision),
+        prepare: () =>
+          prepare(repls, preview.revision, hasInvalidBudgets && unlinkDeletedBudgets),
         commit: async (dto, key) => {
           await ipc.commitPlan(dto.plan_token, key, userConfirmedOverdraft);
         },
@@ -155,6 +162,27 @@ export function ImpactConfirmDialog({
               <div class="alert alert-danger row-gap">
                 <IconWarning className="icon-sm" />
                 <span>{preview.blocking_reason ?? "当前操作不可执行。"}</span>
+              </div>
+            )}
+
+            {hasInvalidBudgets && (
+              <div class="alert alert-warning form-stack">
+                <span>
+                  {`以下关联预算已删除或已清理：${(preview.invalid_linked_budgets ?? [])
+                    .map((b) => b.budget_name)
+                    .join("、")}`}
+                </span>
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={unlinkDeletedBudgets}
+                    disabled={submitting}
+                    onChange={(e) =>
+                      setUnlinkDeletedBudgets((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span>解除失效预算关联后恢复（收入分配将改入未分配资金池）</span>
+                </label>
               </div>
             )}
 
