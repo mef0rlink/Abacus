@@ -511,6 +511,8 @@ fn r01_r05_r06_r08_backup_preview_digest_password_preservation_and_four_restore_
 
     // R01 Entry 4 + R06: Remove active_generation.json -> bootstrap() enters recovery_needed;
     // restoring from recovery_needed preserves the orphaned generation directory.
+    app.lock_session().unwrap();
+    drop(app);
     let gen_store = GenerationStore::new(dir.clone());
     let orphan_gen_id = gen_store.read_active_pointer().unwrap().generation_id;
     fs::remove_file(gen_store.pointer_path()).unwrap();
