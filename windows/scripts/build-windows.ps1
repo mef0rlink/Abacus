@@ -102,7 +102,7 @@ $buildStartEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 cargo build --locked --release -p abacus-desktop
 if ($LASTEXITCODE -ne 0) { throw "release build failed" }
 
-npx --yes @tauri-apps/cli@2 build --bundles nsis -- --locked
+npx --yes @tauri-apps/cli@2 build --bundles nsis --no-binary-patching -- --locked
 if ($LASTEXITCODE -ne 0) { throw "tauri nsis bundle failed" }
 
 $candidateExes = @()
